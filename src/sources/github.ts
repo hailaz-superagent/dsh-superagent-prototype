@@ -38,14 +38,14 @@ function scopeOf(meta: Record<string, unknown>): Scope | undefined {
 export const githubKind: SourceKind<GithubConfig> = {
   kind: SOURCE,
   title: { zh: 'GitHub', en: 'GitHub' },
-  description: { zh: '智能体的 GitHub 账号；接收监听的各个仓库里发给它的通知、已订阅 Issue 与 PR 的讨论、CI 状态变化和 PR 合并关闭。', en: 'The agent\'s GitHub accounts; receives notifications to it in each watched repository, discussion on subscribed Issues and PRs, CI changes, and PR merge or close.' },
+  description: { zh: '智能体的 GitHub 账号；接收监听的各个仓库里发给它的通知、已订阅 Issue 与 PR 的讨论、CI 状态变化和 PR 合并关闭。只有读权限的仓库不做仓库级接收。', en: 'The agent\'s GitHub accounts; receives notifications to it in each watched repository, discussion on subscribed Issues and PRs, CI changes, and PR merge or close. A repository it can only read is not observed repository-wide.' },
   schema: GithubConfigSchema,
   fields: [
     { key: 'repositories', type: 'rows', editable: true, label: { zh: '监听的仓库', en: 'Repositories' },
-      hint: { zh: '每行一个仓库，写作 owner/name。第一个是主仓库，旧工单的线程都归属它。这个来源接收这些仓库的通知和讨论；保存时检查智能体账号能否推送到每一个，然后重启 dsh-superagent。', en: 'One repository per row, written owner/name. The first is the primary repository, which owns Threads from before this setting named several. This Source receives their notifications and discussion; saving checks that the agent account can push to each, then restarts dsh-superagent.' },
+      hint: { zh: '每行一个仓库，写作 owner/name。第一个是主仓库，旧工单的线程都归属它。保存时检查智能体账号能否读取每个仓库；能推送的仓库接收通知、仓库级讨论和 CI，只有读权限的仓库只接收发给它的通知和已订阅线程的后续，也不会在那里建分支或开 PR。之后重启 dsh-superagent。', en: 'One repository per row, written owner/name. The first is the primary repository, which owns Threads from before this setting named several. Saving checks that the agent account can read each one; repositories it can push to receive notifications, repository-wide discussion and CI, while read-only ones receive only notifications addressed to the agent and follow-ups on subscribed Threads, and never get branches or pull requests. dsh-superagent then restarts.' },
       columns: [{ key: 'name', type: 'text', label: { zh: '仓库', en: 'Repository' }, pattern: '[A-Za-z0-9_.\\-]+/[A-Za-z0-9_.\\-]+' }] },
     { key: 'cli', type: 'text', label: { zh: '智能体的 GitHub CLI', en: 'Agent GitHub CLI' },
-      hint: { zh: '命令名或绝对路径，通常是用 GH_CONFIG_DIR 登录智能体账号的 gh 包装脚本。智能体以它登录的账号行事，执行器以 gh 调用它。保存时检查它登录的账号能否推送到仓库，然后重启 dsh-superagent。', en: 'A command name or absolute path, usually a gh wrapper signed in to the agent account through GH_CONFIG_DIR. The agent acts as the account it is signed in to, and the Executor calls it as gh. Saving checks that this account can push to the repository, then restarts dsh-superagent.' } },
+      hint: { zh: '命令名或绝对路径，通常是用 GH_CONFIG_DIR 登录智能体账号的 gh 包装脚本。智能体以它登录的账号行事，执行器以 gh 调用它。保存时检查它登录的账号能否读取仓库，然后重启 dsh-superagent。', en: 'A command name or absolute path, usually a gh wrapper signed in to the agent account through GH_CONFIG_DIR. The agent acts as the account it is signed in to, and the Executor calls it as gh. Saving checks that this account can read the repositories, then restarts dsh-superagent.' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' }, hint: { zh: 'GitHub 要求更长间隔时以 GitHub 为准。', en: 'A longer interval requested by GitHub wins.' } },
     { key: 'failuresBeforeError', type: 'number', advanced: true, min: 1, max: 20, label: { zh: '连续失败几次后报告异常', en: 'Failed polls before reporting an error' }, hint: { zh: '单次网络中断会在下一次轮询时自动重试，不必报告。', en: 'A single network interruption is retried on the next poll and need not be reported.' } },
     { key: 'observeIssues', type: 'switch', label: { zh: '接收仓库里的新 Issue', en: 'Receive new Issues in the repository' },
@@ -99,21 +99,23 @@ export const githubKind: SourceKind<GithubConfig> = {
       { key: 'DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL', description: { zh: '智能体账号的提交邮箱。这里的 git 没有身份：按提示词写明的作者提交，没有写明时用智能体账号和这个邮箱', en: 'Commit email of the agent\'s account. git has no identity here: commit as the author these instructions name, or as the agent\'s account with this email when they name none' } },
       { key: 'DSH_SUPERAGENT_GITHUB_NUMBER', description: { zh: '接下工单的 Issue 或 PR 编号；工单不是从 GitHub 来的时为空', en: 'Number of the Issue or PR that started the ticket; empty when the ticket did not start on GitHub' } },
       { key: 'DSH_SUPERAGENT_GITHUB_PR_HEAD', description: { zh: '接下工单的 PR 的 head 引用 refs/pull/<编号>/head；不是 PR 时为空', en: 'Head ref refs/pull/<number>/head of the PR that started the ticket; empty when it was not a PR' } },
+      { key: 'DSH_SUPERAGENT_GITHUB_READONLY', description: { zh: '为 1 时这个工单的仓库只读：智能体账号没有推送权限，只读取、分析并用评论回复，不要推分支、开 PR 或提交 review；请求需要改代码时如实报告做不了', en: 'When 1, the ticket repository is read-only: the agent account cannot push there, so read, analyse and reply in comments only; do not push branches, open pull requests or submit reviews, and report honestly when a requested code change is impossible' } },
     ],
     values: ({ deployment, trigger }) => {
       const number = trigger?.threads[0]?.source === SOURCE ? Number(trigger.meta.number) || 0 : 0
       const origin = typeof trigger?.meta.repository === 'string' ? trigger.meta.repository : ''
       const repository = sameName(origin, deployment.repository) || (deployment.repositories ?? []).some(name => sameName(name, origin))
         ? origin : deployment.repository
+      const readOnly = (deployment.readOnlyRepositories ?? []).some(name => sameName(name, repository))
       return { DSH_SUPERAGENT_GITHUB_REPOSITORY: repository, DSH_SUPERAGENT_GITHUB_ACCOUNT: deployment.github.login, DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL: deployment.github.noreply, DSH_SUPERAGENT_GITHUB_NUMBER: number ? String(number) : '',
-        DSH_SUPERAGENT_GITHUB_PR_HEAD: number && trigger?.meta.isPr === true ? `refs/pull/${number}/head` : '' }
+        DSH_SUPERAGENT_GITHUB_PR_HEAD: number && trigger?.meta.isPr === true ? `refs/pull/${number}/head` : '', DSH_SUPERAGENT_GITHUB_READONLY: readOnly ? '1' : '' }
     },
   },
   // A configuration saved before the panel used rows still shows its repositories; rows win once present.
   displayConfig: config => ({ ...config, repositories: config.repositories ?? repositoriesOf(config.repository).map(name => ({ name })) }),
   facts: (deployment): Record<string, Localized | string> => deployment ? {
     cli: { zh: `当前账号 @${deployment.github.login}`, en: `Current account @${deployment.github.login}` },
-    repository: { zh: `已监听 ${(deployment.repositories ?? [deployment.repository]).length} 个仓库`, en: `Watching ${(deployment.repositories ?? [deployment.repository]).length} repositories` },
+    repository: { zh: `已监听 ${(deployment.repositories ?? [deployment.repository]).length} 个仓库${deployment.readOnlyRepositories?.length ? `（${deployment.readOnlyRepositories.length} 个只读）` : ''}`, en: `Watching ${(deployment.repositories ?? [deployment.repository]).length} repositories${deployment.readOnlyRepositories?.length ? ` (${deployment.readOnlyRepositories.length} read-only)` : ''}` },
   } : {},
 }
 export const name = 'dsh-superagent-github'
@@ -166,6 +168,9 @@ const RETRY_WINDOW_MS = 24 * 3600_000
 /** True when GitHub returns HTTP 410 (Gone); HTTP 404 is retried because it can indicate revoked access to a private repository. */
 const deleted = (error: unknown): boolean => error instanceof CliError && error.code === 410
 const watched = (ctx: SourceContext): readonly string[] => ctx.deployment.repositories ?? [ctx.deployment.repository]
+/** True when the agent account can only read `repository`; such a repository is watched for notifications only. */
+const readOnly = (ctx: SourceContext, repository: string): boolean =>
+  (ctx.deployment.readOnlyRepositories ?? []).some(name => sameName(name, repository))
 /** The KV name part that distinguishes a repository: empty for the primary, whose keys legacy records already use. */
 const repositoryPart = (ctx: SourceContext, repository: string): string => sameName(repository, ctx.deployment.repository) ? '' : repository
 const partKey = (part: string, name: string): string => part ? `${part}:${name}` : name
@@ -206,6 +211,8 @@ async function pollRepository(ctx: SourceContext, round: Round): Promise<void> {
   const config = ctx.config<GithubConfig>(SOURCE)
   if (!config) return
   for (const repository of watched(ctx)) {
+    // A read-only repository has no push access: its notifications still arrive, but repository-wide streams and CI are not read.
+    if (readOnly(ctx, repository)) continue
     for (const stream of STREAMS) {
       if (stopped(ctx, round)) return
       const name = KV.github.stream(partKey(repositoryPart(ctx, repository), stream.id))
