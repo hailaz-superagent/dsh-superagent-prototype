@@ -1,5 +1,6 @@
 /** Probes repository and account CLIs, configures the worker execution environment and command shims, and tracks setup readiness. */
 import type { Context } from '@deepseek-ai/cordis'
+import { sameName } from '../infra/text.ts'
 import { UserError } from '../core/index.ts'
 import { SETUP_FIELDS, resolveDeployment, resolveFeishuBot, workerProbe, type Deployment, type Machine } from '../deployment.ts'
 import { agentVariables, applyEnvironment, verifyEnvironment, withoutDirectory, workerBin, writeEnvironment } from '../infra/environment.ts'
@@ -11,6 +12,9 @@ export interface SetupHost {
   readonly machine: Machine
   readonly lifetime: AbortSignal
   restart(): void
+  /** The repository that owns Threads and cursors from before multiple repositories were watched; the first setup writes it. */
+  readPrimary(): string | undefined
+  writePrimary(repository: string): void
 }
 
 const setupFields = (settings: Settings) =>
@@ -61,8 +65,20 @@ export class Setup {
   async checkAccounts(block: SettingsBlock, settings: Settings): Promise<void> {
     const { machine } = this.host
     const check = block === 'source:feishu' ? resolveFeishuBot(machine, settings.sources.feishu?.config, this.probe())
-      : resolveDeployment(machine, settings.sources.github?.config, this.probe())
+      : resolveDeployment(machine, settings.sources.github?.config, this.probe()).then(deployment => this.keepPrimary(deployment, false))
     await check.catch((error: unknown) => { if (!(error instanceof SetupError) || error.place === block.slice(7)) throw error })
+  }
+  /**
+   * Keeps the repository that owns legacy Threads and keys as the primary one, whatever its position in a new list.
+   * Removing it is refused because stored Threads, cursors and replies would then point at another repository.
+   */
+  private keepPrimary(deployment: Deployment, record = true): Deployment {
+    const recorded = this.host.readPrimary()
+    if (!recorded) { if (record) this.host.writePrimary(deployment.repository); return deployment }
+    const canonical = deployment.repositories.find(name => sameName(name, recorded))
+    if (!canonical) throw new SetupError('repositoryPrimaryRemoved', { repository: recorded })
+    if (sameName(canonical, deployment.repository)) return deployment
+    return { ...deployment, repository: canonical, repositories: [canonical, ...deployment.repositories.filter(name => !sameName(name, canonical))] }
   }
   async blockCommands(blocked: readonly string[]): Promise<void> {
     if (this.resolved) await writeEnvironment(this.resolved, blocked)
@@ -76,7 +92,7 @@ export class Setup {
   private async resolve(settings: Settings): Promise<Deployment> {
     const { context, machine, lifetime } = this.host
     const probe = this.probe()
-    const deployment = await resolveDeployment(machine, settings.sources.github?.config, probe)
+    const deployment = this.keepPrimary(await resolveDeployment(machine, settings.sources.github?.config, probe))
     const feishu = await resolveFeishuBot(machine, settings.sources.feishu?.config, probe).catch((error: unknown) => {
       if (!(error instanceof SetupError)) throw error
       this.feishuProblem = error.problem

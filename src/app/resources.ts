@@ -206,7 +206,12 @@ const ROUTES: readonly Route[] = [
     const commands = read.host.commands.withSignal(read.signal)
     return sourcePage(read, 'feishu', () => feishuRead(commands, ref, read.resource, read.host.feishuPageSize()))
   }],
-  ['github/', read => sourcePage(read, 'github', () => readGithub(read.host.commands.withSignal(read.signal), read.resource))],
+  ['github/', read => {
+    const ticket = read.ticketId ? read.host.store.tickets.get(read.ticketId) : undefined
+    const trigger = ticket ? read.host.store.triggers.get(ticket.origin.triggerId) : undefined
+    const repository = typeof trigger?.meta.repository === 'string' ? trigger.meta.repository : undefined
+    return sourcePage(read, 'github', () => readGithub(read.host.commands.withSignal(read.signal), read.resource, repository))
+  }],
   ['trigger/', async read => {
     const { host, rest, ticketId, offset, signal } = read
     if (!rest || rest.includes('/')) throw new Error('Unknown context resource')

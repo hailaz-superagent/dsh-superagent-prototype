@@ -65,6 +65,29 @@ describe('setup', () => {
     // A renamed repository is still resolved by its old name; notifications carry GitHub's current full_name.
     expect((await resolveDeployment(machine(), { repository: 'acme/gadgets', cli: 'gh' }, probe, path)).repository).toBe('acme/widgets')
   })
+  it('resolves every configured repository in order, keeps the first primary, and checks push access to each', async () => {
+    const multi = program(join(dir, 'bin', 'gh-multi'), `case "$2" in
+  user) echo '{"login":"Agent-Bot","id":7}' ;;
+  repos/acme/alpha) echo '{"name":"acme/alpha-canonical","push":true}' ;;
+  repos/acme/beta) echo '{"name":"acme/beta","push":true}' ;;
+  *) echo '{"name":"acme/alpha-canonical","push":true}' ;;
+esac`)
+    const deployment = await resolveDeployment(machine(), { repository: 'acme/alpha, acme/beta, acme/alpha-canonical', cli: multi }, probe, path)
+    expect(deployment.repository).toBe('acme/alpha-canonical')
+    expect(deployment.repositories).toEqual(['acme/alpha-canonical', 'acme/beta'])
+    // The panel writes rows; they take precedence over the legacy single field.
+    const rows = await resolveDeployment(machine(), { repository: 'ignored/legacy', repositories: [{ name: 'acme/alpha' },
+      { name: 'acme/beta' }], cli: multi }, probe, path)
+    expect(rows.repositories).toEqual(['acme/alpha-canonical', 'acme/beta'])
+    // Every repository is checked; the failure names the one that refused.
+    const readOnly = program(join(dir, 'bin', 'gh-multi-readonly'), `case "$2" in
+  user) echo '{"login":"Agent-Bot","id":7}' ;;
+  repos/acme/alpha) echo '{"name":"acme/alpha","push":true}' ;;
+  repos/acme/beta) echo '{"name":"acme/beta","push":false}' ;;
+esac`)
+    await expect(resolveDeployment(machine(), { repository: 'acme/alpha, acme/beta', cli: readOnly }, probe, path))
+      .rejects.toEqual(setupError('github', 'repositoryReadOnly', { account: 'Agent-Bot', repository: 'acme/beta' }))
+  })
   it('names what setup needs and where it is set', async () => {
     const needs = (place: string, code: string, values: Record<string, unknown>, github: unknown) =>
       expect(resolveDeployment(machine(), github, probe, path)).rejects.toEqual(setupError(place, code, values))
