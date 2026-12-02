@@ -25,6 +25,7 @@ const NotificationSchema = z.looseObject({
 const GithubConfigSchema = GithubAccountsSchema.extend({ pollSeconds: z.number().int().min(60).max(3600).default(60),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
   observeIssues: z.boolean().default(false), observePulls: z.boolean().default(false), observeComments: z.boolean().default(false),
+  observeMentions: z.boolean().default(false),
   observeCi: z.boolean().default(false) }).strict()
 export type GithubConfig = z.infer<typeof GithubConfigSchema>
 const OBSERVED = { issues: 'observeIssues', pulls: 'observePulls', comments: 'observeComments', ci: 'observeCi' } as const
@@ -53,7 +54,9 @@ export const githubKind: SourceKind<GithubConfig> = {
     { key: 'observePulls', type: 'switch', label: { zh: '接收仓库里的新 PR', en: 'Receive new pull requests in the repository' },
       hint: { zh: '打开后，没有 @ 智能体的新 PR 也会收到，由策略的接收表决定是否成为候选。', en: 'New pull requests that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates.' } },
     { key: 'observeComments', type: 'switch', label: { zh: '接收仓库里的评论', en: 'Receive comments in the repository' },
-      hint: { zh: '打开后，Issue 和 PR 上没有 @ 智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选。', en: 'Comments and review comments on Issues and PRs that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates.' } },
+      hint: { zh: '打开后，Issue 和 PR 上没有 @ 智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选。只收 @ 的评论时改开下一项。', en: 'Comments and review comments on Issues and PRs that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates. To receive only mentions, use the next switch instead.' } },
+    { key: 'observeMentions', type: 'switch', label: { zh: '只接收 @ 智能体的评论', en: 'Receive only comments that mention the agent' },
+      hint: { zh: '不打开“接收仓库里的评论”时，用它只接收 @ 智能体的评论；GitHub 通知不可靠时也能收到。打开上一项接收全部评论时不需要它。', en: 'With "Receive comments in the repository" off, receive only comments that mention the agent, even when GitHub notifications are unreliable. Not needed when receiving all comments.' } },
     { key: 'observeCi', type: 'switch', label: { zh: '接收默认分支的 CI', en: 'Receive the default branch\'s CI' },
       hint: { zh: '打开后，默认分支的 CI 失败和恢复会收到，由策略的接收表决定是否成为候选。', en: 'Failures of the default branch\'s CI, and its recovery, are received, and the Policy\'s admission table decides whether they become candidates.' } }],
   // What the Source observes across the repository it receives in full; elsewhere, only what addresses the agent.
@@ -203,8 +206,10 @@ const ListedSchema = CommentSchema.extend({ issue_url: z.string().nullish(), pul
 /** Repository-wide event streams; GitHub's `/issues` endpoint includes PRs, and `/issues/comments` covers issue and PR conversation comments (excluding inline review comments). */
 const STREAMS = [
   { id: 'issues', observed: (config: GithubConfig) => config.observeIssues || config.observePulls, path: 'issues?state=all' },
-  { id: 'comments', observed: (config: GithubConfig) => config.observeComments, path: 'issues/comments?' },
-  { id: 'review-comments', observed: (config: GithubConfig) => config.observeComments, path: 'pulls/comments?' },
+  // Comments are always polled: switching all-comment observation off still receives comments that mention the agent,
+  // because GitHub notifications do not reliably cover a repository the account does not watch.
+  { id: 'comments', observed: (config: GithubConfig) => config.observeComments || config.observeMentions, path: 'issues/comments?' },
+  { id: 'review-comments', observed: (config: GithubConfig) => config.observeComments || config.observeMentions, path: 'pulls/comments?' },
 ] as const
 /** Polls each watched repository's event streams (new Issues/PRs, comments, default-branch CI); each stream reads from when it was switched on, resets when switched off, and fails independently. */
 async function pollRepository(ctx: SourceContext, round: Round): Promise<void> {
@@ -276,7 +281,7 @@ async function readStream(ctx: SourceContext, round: Round, repository: string, 
     const isPr = id === 'review-comments' || /\/pull\//.test(item.html_url ?? '')
     const ref = { repository, number, isPr, ...item.html_url ? { url: item.html_url } : {} }
     const trigger = commentTrigger(item, ref, id === 'comments' ? 'conversation' : 'inline', login, primary)
-    if (trigger.text) await ctx.receive(trigger)
+    if (trigger.text && (config.observeComments || trigger.addressed === 'mention')) await ctx.receive(trigger)
   }
   const newest = Math.max(...items.map(item => Date.parse(item.updated_at ?? '')).filter(Number.isFinite))
   const moved = Number.isFinite(newest) ? cursorAt(new Date(newest).toISOString()) : since
