@@ -1091,7 +1091,7 @@ it('reports GitHub as failing only after the configured number of consecutive fa
   expect(pollFailure(2, 3, eof)).toBeUndefined()
   expect(pollFailure(3, 3, eof)).toEqual({ state: 'error', detail: '3 consecutive failed polls; last: Error: Get "https://api.github.com/x": EOF', code: 'pollFailures', values: { count: '3', error: 'Error: Get "https://api.github.com/x": EOF' } })
   expect(githubKind.schema.parse({})).toEqual({ repository: '', cli: '', pollSeconds: 60, failuresBeforeError: 3, observeIssues: false,
-    observePulls: false, observeComments: false, observeCi: false })
+    observePulls: false, observeComments: false, observeMentions: false, observeCi: false })
 })
 describe('feishu event consumer', () => {
   let dir: string
@@ -1331,6 +1331,28 @@ describe('observing the GitHub repository', () => {
     await pollRound(h)
     expect(h.receive.mock.calls.map(([trigger]) => [trigger.meta.number, trigger.meta.isPr, trigger.meta.kind, trigger.human]))
       .toEqual([[7, false, 'conversation', true], [9, true, 'conversation', false], [9, true, 'inline', true]])
+    h.store.close()
+  })
+  it('receives only comments that mention the agent when all-comment observation is off', async () => {
+    const h = host()
+    observe(h, { observeMentions: true })
+    h.store.set('github-since', at(-24))
+    for (const stream of ['comments', 'review-comments']) {
+      h.store.set(`github-stream:${stream}`, { since: at(0), started: { comments: at(0) } })
+    }
+    const comment = (id: number, body: string, fields: Record<string, unknown>) => ({ id, body, user: { login: 'carol', type: 'User' },
+      created_at: at(1), updated_at: at(1), ...fields })
+    repository(h, {
+      comments: [comment(1, '@agent-bot 看一下', { issue_url: 'https://api.github.com/repos/acme/widgets/issues/7',
+        html_url: 'https://github.com/acme/widgets/issues/7#issuecomment-1' }),
+        comment(2, '普通评论', { issue_url: 'https://api.github.com/repos/acme/widgets/issues/9',
+          html_url: 'https://github.com/acme/widgets/pull/9#issuecomment-2' })],
+      reviewComments: [comment(3, '@agent-bot inline', { pull_request_url: 'https://api.github.com/repos/acme/widgets/pulls/9',
+        path: 'src/a.ts', line: 4, html_url: 'https://github.com/acme/widgets/pull/9#discussion_r3' })] })
+    await pollRound(h)
+    // The ordinary comment is polled but not received; both mentions are.
+    expect(h.receive.mock.calls.map(([trigger]) => [trigger.meta.number, trigger.meta.kind]))
+      .toEqual([[7, 'conversation'], [9, 'inline']])
     h.store.close()
   })
   it('fails the round for a stream whose read fails, keeps its cursor, and still reads the other streams', async () => {
