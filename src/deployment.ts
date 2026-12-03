@@ -74,6 +74,8 @@ export interface Deployment extends Machine {
   repository: string
   /** Every repository the GitHub Source watches, in configured order, with GitHub's canonical names. */
   repositories: string[]
+  /** Watched repositories the agent account cannot push to: the Source receives their notifications, but no repository-wide streams, and tickets there cannot deliver branches or pull requests. */
+  readOnlyRepositories: string[]
   github: { cli: string; login: string; noreply: string }
   feishu?: FeishuBot
 }
@@ -105,7 +107,7 @@ function parsed<T>(schema: z.ZodType<T>, text: string): T | undefined {
   const result = schema.safeParse(value)
   return result.success ? result.data : undefined
 }
-/** Verify the agent's GitHub CLI identity and push access to each configured repository. */
+/** Verify the agent's GitHub CLI identity and read every configured repository, recording the ones it can only read. */
 export async function resolveDeployment(machine: Machine, github: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
   const { stateDir } = machine
   const accounts = GithubAccountsSchema.parse(github ?? {})
@@ -118,17 +120,19 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   const agent = parsed(GithubUser, text)
   if (!agent) throw new SetupError('agentCliNoAccount')
   const repositories: string[] = []
+  const readOnlyRepositories: string[] = []
   for (const remote of remotes) {
     // Use the canonical repository name returned by GitHub so renamed repositories match incoming notifications.
     const access = parsed(RepositoryAccess, await probe([cli, 'api', `repos/${remote}`, '--jq', '{name: .full_name, push: .permissions.push}']).catch((error: unknown) => {
       throw new SetupError('repositoryUnreadable', { account: agent.login, repository: remote, output: reason(error) })
     }))
     if (!access) throw new SetupError('repositoryUnreported', { repository: remote })
-    if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository: access.name })
+    // A repository the account can only read is watched for its notifications; the Source opens no branches or pull requests there.
+    if (access.push !== true && !readOnlyRepositories.some(name => sameName(name, access.name))) readOnlyRepositories.push(access.name)
     // Two configured names can resolve to one repository after a rename.
     if (!repositories.some(name => sameName(name, access.name))) repositories.push(access.name)
   }
-  return { ...machine, repository: repositories[0]!, repositories, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+  return { ...machine, repository: repositories[0]!, repositories, readOnlyRepositories, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
 }
 
 const AuthStatus = z.object({ appId: z.string().regex(/^cli_[A-Za-z0-9]+$/), brand: z.enum(['feishu', 'lark']).default('feishu'), identities: z.object({ bot: z.object({ status: z.string() }) }) })

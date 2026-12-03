@@ -401,15 +401,16 @@ describe('github source', () => {
     run.mockRestore()
     h.store.close()
   })
-  it('derives the execution repository from the triggering repository', () => {
-    const deployment = testDeployment({ repositories: ['acme/widgets', 'acme/other'] })
+  it('derives the execution repository from the triggering repository, and marks a read-only one', () => {
+    const deployment = testDeployment({ repositories: ['acme/widgets', 'acme/other'], readOnlyRepositories: ['acme/other'] })
     const issue: GithubIssue = { id: 7, number: 7, title: 't', state: 'open', created_at: '2026-09-01T00:00:00Z',
       html_url: 'https://github.com/acme/other/issues/7', user: { login: 'carol', type: 'User' } }
+    const values = (trigger?: Trigger) => (githubKind.environment!.values as (input: unknown) => Record<string, string>)({ deployment, config: {}, ...trigger ? { trigger } : {} })
     const trigger = issueTrigger(issue, 'agent-bot', 'acme/other', 'acme/widgets')
-    expect((githubKind.environment!.values as (input: unknown) => Record<string, string>)({ deployment, config: {}, trigger }))
-      .toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/other' })
-    expect((githubKind.environment!.values as (input: unknown) => Record<string, string>)({ deployment, config: {} }))
-      .toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets' })
+    expect(values(trigger)).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/other', DSH_SUPERAGENT_GITHUB_READONLY: '1' })
+    expect(values()).toMatchObject({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets', DSH_SUPERAGENT_GITHUB_READONLY: '' })
+    const writable = issueTrigger({ ...issue, html_url: 'https://github.com/acme/widgets/issues/7' }, 'agent-bot', 'acme/widgets')
+    expect(values(writable)).toMatchObject({ DSH_SUPERAGENT_GITHUB_READONLY: '' })
   })
   it('matches a branch to a ticket by its short name as the last path segment', () => {
     expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'agent/fix-title-1a2b3c')).toBe(true)
@@ -1354,6 +1355,44 @@ describe('observing the GitHub repository', () => {
     expect(h.receive.mock.calls.map(([trigger]) => [trigger.meta.number, trigger.meta.kind]))
       .toEqual([[7, 'conversation'], [9, 'inline']])
     h.store.close()
+  })
+  it('watches a read-only repository for its notifications, but reads no repository-wide streams or CI there', async () => {
+    const h = host({ deployment: testDeployment({ repositories: ['acme/widgets', 'acme/readonly'], readOnlyRepositories: ['acme/readonly'] }) })
+    observe(h, { observeComments: true })
+    h.store.set('github-since', at(-24))
+    h.store.set('github-since:acme/readonly', at(-24))
+    const opened = issue(9, { created_at: at(-30), updated_at: at(-30), html_url: 'https://github.com/acme/readonly/issues/9' })
+    const mention = { id: 90, body: '@agent-bot please look', user: { login: 'carol', type: 'User' }, created_at: at(1), updated_at: at(1),
+      html_url: 'https://github.com/acme/readonly/issues/9#issuecomment-90' }
+    const calls: string[][] = []
+    // withRepository() returns another Commands instance for a secondary repository, so the prototype carries the stub.
+    const run = vi.spyOn(Commands.prototype, 'run').mockImplementation(async (_program, args) => {
+      calls.push(args)
+      const path = args[1]!
+      const notifications = [{ id: 'n-readonly', updated_at: at(1), reason: 'mention', repository: { full_name: 'acme/readonly' },
+        subject: { url: 'https://api.github.com/repos/acme/readonly/issues/9', type: 'Issue', title: '' } }]
+      if (args.includes('--include')) {
+        const value = path.includes('/notifications?') ? notifications : []
+        return `HTTP/2.0 200 OK\r\nETag: "same"\r\nX-Poll-Interval: 60\r\n\r\n${JSON.stringify(value)}`
+      }
+      const value: unknown = path === 'repos/acme/readonly/issues/9' ? opened
+        : path.startsWith('repos/acme/readonly/issues/9/comments?') ? [mention] : []
+      return JSON.stringify(args.includes('--slurp') ? [value] : value)
+    })
+    try {
+      await pollRound(h)
+      const comments = h.receive.mock.calls.map(([trigger]) => trigger).filter(trigger => trigger.meta.kind === 'conversation')
+      expect(comments).toEqual([expect.objectContaining({ threads: [{ source: 'github', id: 'acme/readonly#9' }],
+        channel: expect.objectContaining({ address: expect.objectContaining({ repository: 'acme/readonly' }) }) })])
+      const paths = calls.map(args => args[1]!)
+      // Notifications are account-wide and read for every watched repository; the read-only repository has no stream or CI reads.
+      expect(paths.filter(path => path.includes('/notifications?'))).toHaveLength(2)
+      expect(paths.some(path => path.startsWith('repos/acme/readonly/issues?'))).toBe(false)
+      expect(paths.some(path => path.startsWith('repos/acme/readonly/issues/comments?'))).toBe(false)
+      expect(paths.some(path => path.startsWith('repos/acme/readonly/pulls/comments?'))).toBe(false)
+      expect(paths.some(path => path.startsWith('repos/acme/widgets/issues/comments?'))).toBe(true)
+      expect(h.store.get('github-stream:acme/readonly:comments')).toBeUndefined()
+    } finally { run.mockRestore(); h.store.close() }
   })
   it('fails the round for a stream whose read fails, keeps its cursor, and still reads the other streams', async () => {
     const h = host()

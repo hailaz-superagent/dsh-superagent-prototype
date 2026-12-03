@@ -846,8 +846,12 @@ it('reports each setup problem where the operator fixes it, and checks the agent
     await next.ready
     expect(next.setupProblem).toMatchObject({ place, code, values })
   }
+  // A repository the account can only read is watched read-only instead of failing setup.
   answers[`${AGENT()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":false}\n'
-  await needs('github', 'repositoryReadOnly', { account: 'agent-bot', repository: 'acme/widgets' })
+  const watching = await restart()
+  await watching.ready
+  expect(watching.configured()).toBe(true)
+  expect(watching.deployment.readOnlyRepositories).toEqual(['acme/widgets'])
   answers[`${AGENT()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":true}\n'
   // The agent CLI runs in the workers' environment: without the shims on PATH.
   const check = subprocess.spawn.mock.calls.map(([spec]) => spec.argv).find(argv => argv.includes(AGENT()))!
@@ -910,9 +914,6 @@ it('checks a changed account CLI before saving it, restarts after the save, and 
   const save = (config: Record<string, unknown>, origin: SettingsOrigin = 'panel') => runtime.settings.save('source:github',
     { enabled: true, config: { ...runtime.store.settings().sources.github!.config, ...config } }, runtime.store.blockRevision('source:github'), origin)
   await expect(save({ cli: OTHER() }, 'tool')).rejects.toThrow('can only be changed in the management panel')
-  answers[`${OTHER()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":false}\n'
-  await expect(save({ cli: OTHER() })).rejects.toMatchObject({ code: 'repositoryReadOnly', values: { account: 'agent-bot' } })
-  expect(restarts).not.toHaveBeenCalled()
   answers[`${OTHER()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":true}\n'
   expect(await save({ cli: OTHER() })).toMatchObject({ saved: true, restarting: true })
   await vi.waitFor(() => expect(restarts).toHaveBeenCalledTimes(1))
@@ -931,6 +932,15 @@ it('checks a changed account CLI before saving it, restarts after the save, and 
   expect(await feishuSave('')).toMatchObject({ restarting: true })
   answers[`${BOT()} config strict-mode`] = 'strict-mode: off (source: profile)'
   await expect(feishuSave(BOT())).rejects.toMatchObject({ code: 'feishuUserIdentity', values: { mode: 'off' } })
+})
+
+it('accepts a repository the agent account can only read when the Source is saved', async () => {
+  answers[`${OTHER()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`] = '{"name":"acme/widgets","push":false}\n'
+  const github = runtime.settings.block('source:github')
+  const value = github.value as { enabled: boolean; config: Record<string, unknown> }
+  expect(await runtime.settings.save('source:github', { ...value, config: { ...value.config, cli: OTHER() } }, github.revision, 'panel'))
+    .toMatchObject({ saved: true, restarting: true })
+  await vi.waitFor(() => expect(restarts).toHaveBeenCalledTimes(1))
 })
 
 it('lists Tickets that wait on a person with where to answer them, as the overview does', async () => {
