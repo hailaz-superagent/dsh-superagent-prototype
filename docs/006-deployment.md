@@ -76,7 +76,7 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 2. Enable the `dsh-superagent-wecom` entry in the profile configuration (see [Machine configuration](#machine-configuration)).
 3. In the panel's Source settings, set the transport to the AI Bot long connection and fill in the BotID and secret, then allow the userids under Policy.
 
-The long connection is outbound only, so no public URL or bridge process is needed. See [010 WeCom Source](010-wecom-long-connection.md) for the transport, its limits and the migration from the older bridge mode.
+The long connection is outbound only, so no public URL or bridge process is needed. See `docs/010-wecom-long-connection.md` for the transport, its limits and the migration from the older bridge mode.
 
 ### Personal WeChat (optional)
 
