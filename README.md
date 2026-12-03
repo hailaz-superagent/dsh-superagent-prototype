@@ -31,6 +31,7 @@ Read the numbered documents in order; each builds only on the ones before it.
 - [008 Cookbook](docs/008-cookbook.md): adding a Source
 - [009 Personal WeChat Source](docs/009-weixin-source.md): QR login, the iLink protocol and message support
 - [010 WeCom Source](docs/010-wecom-long-connection.md): the long-connection transport, configuration and limits
+- [011 Development workflow](docs/011-development-workflow.md): branches, worktrees and deployment shims
 
 ## Development
 
