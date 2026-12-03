@@ -32,6 +32,26 @@ git worktree prune
 
 Do not remove a worktree that a running deployment uses: its sessions, logs and `stateDir` refer to the build it loaded.
 
+## A serving checkout and a development checkout
+
+Keep two long-lived checkouts, one per role, instead of one per feature:
+
+- **Serving checkout.** The profile's `dsh-superagent` dependency links to this directory, and its `lib/` is what the deployment loads. Check out a `live` branch here. The branch only moves forward: it merges `main` or a verified integration branch, never carries its own commits.
+- **Development checkout.** Check out the integration branch or a feature branch here, install, build and test. Nothing loads from this directory.
+
+Update the serving checkout only from a development checkout that passed `pnpm check`:
+
+```sh
+git -C ../dsh-superagent merge --ff-only integration/all-prs
+cd ../dsh-superagent
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+Then restart the profile. If the deployment uses a deployment shim for a Source, remove the shim in the same step, so the Source does not run twice.
+
+A hotfix follows the same rule: commit it on a feature branch, verify it there, merge it into the integration branch, and only then fast-forward the serving checkout.
+
 ## Verify a change
 
 ```sh
