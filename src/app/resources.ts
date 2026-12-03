@@ -1,5 +1,5 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { readGithub } from '../sources/github-read.ts'
@@ -112,8 +112,21 @@ async function sourcePage(read: Read, source: string, fetch: () => Promise<unkno
 const THREAD_DECISIONS = 5
 const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trigger.actor.id, human: trigger.human, at: trigger.at,
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
+const TRANSCRIPT_PAGE = 200
+/** Read every page of a worker Session's history, oldest first; `events` returns one bounded page per call. */
 async function transcript(host: ResourceHost, ticketId: string) {
-  return (await host.context.sessionController.inspect(workerSessionId(ticketId) as SessionId)).events
+  const address = { kind: 'session' as const, sessionId: workerSessionId(ticketId) as SessionId }
+  const events: SessionEvent[] = []
+  let beforeSeq: number | undefined
+  for (;;) {
+    const page = await host.context.sessionController.events({ address, maxMessages: TRANSCRIPT_PAGE,
+      ...(beforeSeq === undefined ? {} : { beforeSeq }) }, AbortSignal.timeout(30_000))
+    if (page.records.length === 0) break
+    events.unshift(...page.records.map(record => record.event as unknown as SessionEvent))
+    if (!page.hasMore) break
+    beforeSeq = page.records[0]!.event.seq
+  }
+  return events
 }
 
 const ROUTES: readonly Route[] = [

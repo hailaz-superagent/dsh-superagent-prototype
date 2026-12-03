@@ -241,8 +241,7 @@ describe('WeCom long-connection channels', () => {
       msgid: 'tm-1', topic_id: 't1', from: { userid: 'alice' }, create_time: 1_700_000_000, msgtype: 'event',
       event: { eventtype: 'topic_at_bot', topic_at_bot: { post_id: 'p1' } },
     } })
-    await new Promise(resolve => setTimeout(resolve, 10))
-    expect(received).toHaveLength(1)
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 5000 })
     expect(received[0]).toMatchObject({ text: '频道帖子内容', addressed: 'mention' })
     expect(received[0]!.threads).toEqual([{ source: SOURCE, id: 'topic:t1' }])
     expect(received[0]!.channel?.address).toMatchObject({
@@ -261,7 +260,7 @@ describe('WeCom long-connection channels', () => {
       msgid: 'tm-2', topic_id: 't1', from: { userid: 'alice' }, create_time: 1_700_000_000, msgtype: 'event',
       event: { eventtype: 'topic_at_bot', topic_at_bot: { post_id: 'p1', reply_id: 'r1' } },
     } })
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await vi.waitFor(() => expect(received[0]).toBeDefined(), { timeout: 5000 })
     expect(received[0]).toMatchObject({ text: '频道评论内容' })
     expect(received[0]!.channel?.address).toMatchObject({
       transport: LIVE_TOPIC_TRANSPORT, topicId: 't1', postId: 'p1', parentReplyId: 'r1',
@@ -291,8 +290,7 @@ describe('WeCom long-connection channels', () => {
       msgid: 'tm-3', topic_id: 't1', from: { userid: 'alice' }, create_time: 1_700_000_000, msgtype: 'event',
       event: { eventtype: 'topic_at_bot', topic_at_bot: { post_id: 'p1' } },
     } })
-    await new Promise(resolve => setTimeout(resolve, 10))
-    expect(received).toHaveLength(1)
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 5000 })
     const trigger = received[0]!
     expect(trigger.text).toMatch(/^看附件\n\[图片\] img_wecom_0\n\[文件\] spec\.pdf（已保存：.*file_wecom_0\.pdf）$/)
     expect((trigger.meta.images as { key: string }[])[0]?.key).toBe('img_wecom_0')
@@ -409,8 +407,7 @@ describe('WeCom long-connection images', () => {
     bot.message({ headers: { req_id: 'req-i' }, body: {
       ...MESSAGE, msgid: 'msg-i', msgtype: 'image', image: { url: 'https://example.invalid/i', aeskey: 'aes' },
     } })
-    await new Promise(resolve => setTimeout(resolve, 10))
-    expect(received).toHaveLength(1)
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 5000 })
     const trigger = received[0]!
     expect(trigger.text).toBe('[图片] img_wecom_0')
     const images = trigger.meta.images as { key: string; file: string; mediaType: string; size: number }[]
@@ -440,7 +437,7 @@ describe('WeCom long-connection images', () => {
       ...MESSAGE, msgid: 'msg-file', msgtype: 'file',
       file: { url: 'https://example.invalid/f', aeskey: 'fk', name: 'report.pdf' },
     } })
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await vi.waitFor(() => expect(received[0]).toBeDefined(), { timeout: 5000 })
     const fileTrigger = received[0]!
     expect(fileTrigger.text).toMatch(/^\[文件\] report\.pdf（已保存：.*file_wecom_0\.png）$/)
     const media = fileTrigger.meta.media as { key: string; kind: string; file: string; size: number }[]
@@ -451,7 +448,7 @@ describe('WeCom long-connection images', () => {
       ...MESSAGE, msgid: 'msg-quote', msgtype: 'text', text: { content: '看这个' },
       quote: { msgtype: 'image', image: { url: 'https://example.invalid/q' } },
     } })
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 5000 })
     const quoteTrigger = received[1]!
     expect(quoteTrigger.text).toBe('[引用] [引用图片] img_wecom_0\n看这个')
     expect((quoteTrigger.meta.images as { key: string }[])[0]?.key).toBe('img_wecom_0')
@@ -467,8 +464,7 @@ describe('WeCom long-connection images', () => {
     bot.message({ headers: { req_id: 'req-f' }, body: {
       ...MESSAGE, msgid: 'msg-f', msgtype: 'image', image: { url: 'https://example.invalid/f' },
     } })
-    await new Promise(resolve => setTimeout(resolve, 10))
-    expect(received[0]?.text).toBe('[图片不可用]')
+    await vi.waitFor(() => expect(received[0]?.text).toBe('[图片不可用]'), { timeout: 5000 })
     expect(received[0]?.meta.images).toBeUndefined()
     await run.stop()
   })
