@@ -10,9 +10,13 @@
     - id: dsh-superagent-feishu
       name: dsh-superagent/feishu-watch
       disabled: true
-    # Optional WeCom AI Bot Source; enable after starting scripts/start-wecom-bridge.sh.
+    # Optional WeCom AI Bot Source (long connection); enable after configuring the bot credentials.
     - id: dsh-superagent-wecom
       name: dsh-superagent/wecom-watch
+      disabled: true
+    # Optional personal WeChat Source; enable after logging in with scripts/weixin-login.mjs.
+    - id: dsh-superagent-weixin
+      name: dsh-superagent/weixin-watch
       disabled: true
     # The agent preset of every Executor Session (WORKER_PRESET in src/app/sessions.ts); the main Session has its own, below.
     # It is DSH's `standard` preset with only what a worker needs, and a shell whose foreground command moves to a background job

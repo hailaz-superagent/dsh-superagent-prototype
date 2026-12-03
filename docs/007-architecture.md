@@ -249,7 +249,7 @@ Each model request binds the Session to the current prompt revision. The revisio
 | `src/app/tools/main.ts`, `src/app/tools/executor.ts` | Tool arguments of the main Session and the Executor Sessions into calls of the core classes, and their results into cards |
 | `src/app/http.ts`, `src/app/views/`, `src/app/api.ts` | HTTP requests into calls, and Store reads into the panel's views; `api.ts` types every route for the panel |
 | `src/app/resources.ts`, `src/app/links.ts`, `src/app/cards.ts` | Resource names into reads, source messages into links, records into compact cards for models |
-| `src/sources/github*.ts`, `src/sources/feishu*.ts`, `src/sources/wecom*.ts`, `src/sources/poll.ts` | GitHub, Feishu and WeCom payloads into Triggers and Thread facts, and messages into CLI, bridge or long-connection calls |
+| `src/sources/github*.ts`, `src/sources/feishu*.ts`, `src/sources/wecom*.ts`, `src/sources/weixin*.ts`, `src/sources/poll.ts` | GitHub, Feishu, WeCom and personal WeChat payloads into Triggers and Thread facts, and messages into CLI, bridge, long-connection or gateway calls |
 | `src/deployment.ts`, `src/setup.ts`, `src/infra/` | Setup probes and problems, CLI transport, the agent's process environment |
 
 ## Dependency rules
@@ -382,6 +382,16 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/wecom-live-reply.ts` | Turns absolute local Markdown links in a reply into uploaded WeCom image, file or video messages |
 | `src/sources/wecom-live-topic.ts` | Maps intercepted WeCom channel events to topic Threads, including their images and files, and replies through the topic API |
 | `src/wecom-watch.ts` | The WeCom plugin entry, exported as `./wecom-watch`: registers the kind and runs the configured bridge poller or long connection |
+| `src/weixin-watch.ts` | The personal WeChat plugin entry, exported as `./weixin-watch`: registers the `weixin` kind and runs its long poller |
+| `src/sources/weixin-shared.ts` | Values shared by the personal WeChat Source: its kind id, gateway defaults, Thread and Trigger ids |
+| `src/sources/weixin-api.ts` | The iLink bot HTTP client: `getupdates` long poll, `sendmessage`, lossless uint64 message ids and the request headers |
+| `src/sources/weixin-media.ts` | Inbound WeChat media: CDN download, AES-128-ECB decryption, 20 MB cap, saved image attachments and the login-file schema |
+| `src/sources/weixin.ts` | The personal WeChat kind: Trigger mapping, quote cache, Policy/scope, Channel, credentials, health and the poll loop |
+| `src/sources/weixin-text.ts` | Personal WeChat plain-text rendering of Markdown replies |
+| `src/sources/weixin-quotes.ts` | The bounded in-process quote cache shared by inbound messages and outbound replies |
+| `src/sources/weixin-ack.ts` | The slow-reply acknowledgement timer, cancelled by a real reply |
+| `src/sources/weixin-audio.ts` | Minimal WAV reader that strips the RIFF container for PCM voice sends |
+| `src/sources/weixin-outbound.ts` | Outbound WeChat media: local Markdown/`MEDIA:` paths into uploaded image, video, voice and file items |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
@@ -405,7 +415,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/locales.ts` | All copy in both languages, and the glossary of [001 Domain model](001-domain.md) |
 | `src/client/client.css`, `css.d.ts` | The panel's stylesheet, loaded as text |
 
-`src/sources/github.ts`, `src/sources/feishu.ts` and `src/wecom-watch.ts` are the entries of the Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch`, `./feishu-watch` and `./wecom-watch`. The bundle's `cordis.patch.yml` inserts the four plugins, with Feishu and WeCom disabled.
+`src/sources/github.ts`, `src/sources/feishu.ts`, `src/wecom-watch.ts` and `src/weixin-watch.ts` are the entries of the Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch`, `./feishu-watch`, `./wecom-watch` and `./weixin-watch`. The bundle's `cordis.patch.yml` inserts the five plugins, with Feishu, WeCom and personal WeChat disabled.
 
 ## Tests
 
@@ -420,6 +430,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |
 | `tests/wecom.spec.ts` | The WeCom Source: Trigger mapping, Policy scope and admission rows, environment values, thread context, bridge response validation and cursor polling |
 | `tests/wecom-live.spec.ts` | The WeCom long connection: callback, topic and outbound media mapping, passive and active replies, runner lifecycle, credentials, SDK reconnect and a real WebSocket round trip |
+| `tests/weixin.spec.ts` | The personal WeChat Source: message and quote rendering, Trigger mapping, Policy and environment, login files, protocol requests, cursor and context tokens, media decryption |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts`, `tests/wecom-image.spec.ts` | The Thread window of assessments, and Feishu and WeCom bridge image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
 | `tests/background.spec.ts` | Waiting for a worker's shell jobs and subagents: an end that woke it, and a host that stops |

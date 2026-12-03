@@ -6,7 +6,7 @@ Use this guide to install, configure and operate dsh-superagent. It covers accou
 
 - **A dedicated DeepSeek Harness profile**, called `superagent` in this guide. Create it from the Web profile template. It loads the bundle and serves its panel on `127.0.0.1`. Keep it separate from the profile you work in: the plugin changes process-wide `PATH` and git settings, and its process needs independent restarts and upgrades.
 - **An agent GitHub account.** The agent comments, pushes branches and opens pull requests as this account, through a GitHub CLI signed in only as that account.
-- **Optional:** a Feishu bot for chat requests.
+- **Optional:** a Feishu bot, a WeCom AI Bot or a personal WeChat account for chat requests.
 
 Plugin configuration holds the state directory and machine limits. Use the panel for everything else: Sources for the repository and accounts, Policy for allowed lists, and Execution for worker directories and commands.
 
@@ -25,6 +25,8 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 - One or more repositories on github.com; GitHub Enterprise Server is not supported. To create a checkout per Ticket, keep a local clone from which the prepare command can add worktrees. Install `git-lfs` if those repositories use Git LFS.
 - A model provider configured for DeepSeek Harness. dsh-superagent uses the profile's default model unless the Eval or Execution settings name another.
 - For Feishu: `lark-cli` (tested with 1.0.90) and a Feishu or Lark app with a bot
+- For WeCom: an AI Bot (智能机器人) created in the WeCom admin console, with its BotID and secret
+- For personal WeChat: a phone with the WeChat account that will act as the bot; no OpenClaw installation is needed
 
 ## Accounts
 
@@ -68,6 +70,18 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 
    Both configurations share the keychain entry for the app secret. To remove only the bot configuration, delete its directory; do not run `lark-cli config remove`, which would affect the shared secret.
 
+### WeCom bot (optional)
+
+1. In the WeCom admin console, create an AI Bot and copy its BotID and secret.
+2. Enable the `dsh-superagent-wecom` entry in the profile configuration (see [Machine configuration](#machine-configuration)).
+3. In the panel's Source settings, set the transport to the AI Bot long connection and fill in the BotID and secret, then allow the userids under Policy.
+
+The long connection is outbound only, so no public URL or bridge process is needed. See [010 WeCom Source](010-wecom-long-connection.md) for the transport, its limits and the migration from the older bridge mode.
+
+### Personal WeChat (optional)
+
+Run `node scripts/weixin-login.mjs`, scan the QR code with the phone, and point the Source's login-file field at the JSON it writes. The Source then long-polls the same iLink gateway as the official OpenClaw Weixin plugin, so stop any OpenClaw Gateway using that account first. See `docs/009-weixin-source.md` for the login, configuration and message support.
+
 ## Install
 
 Run this block once, on a machine that has no `superagent` profile yet:
@@ -88,7 +102,7 @@ Run the profile-creation command only for a new installation. If the profile alr
 
 ## Machine configuration
 
-Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) to `~/.dsh/profiles/superagent/cordis.patch.yml`, replacing that file, and replace every `<placeholder>`. For Feishu, also enable the `dsh-superagent-feishu` entry there. The `webserver` entry sets the panel's port.
+Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) to `~/.dsh/profiles/superagent/cordis.patch.yml`, replacing that file, and replace every `<placeholder>`. For Feishu, WeCom or personal WeChat, also enable the matching `dsh-superagent-feishu`, `dsh-superagent-wecom` or `dsh-superagent-weixin` entry there. The `webserver` entry sets the panel's port.
 
 | Key | Required | Meaning |
 | --- | --- | --- |

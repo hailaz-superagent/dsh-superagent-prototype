@@ -17,6 +17,7 @@
     "./github-watch": "./lib/github-watch.js",
     "./feishu-watch": "./lib/feishu-watch.js",
     "./wecom-watch": "./lib/wecom-watch.js",
+    "./weixin-watch": "./lib/weixin-watch.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
@@ -26,7 +27,8 @@
     "locale/*.json",
     "README.md",
     "prompts",
-    "skills"
+    "skills",
+    "scripts"
   ],
   "dsh": {
     "bundle": {
@@ -59,7 +61,8 @@
   "dependencies": {
     "proper-lockfile": "4.1.2",
     "zod": "4.4.3",
-    "@wecom/aibot-node-sdk": "1.0.7"
+    "@wecom/aibot-node-sdk": "1.0.7",
+    "qrcode-terminal": "0.12.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "4.0.5-alpha.1",
