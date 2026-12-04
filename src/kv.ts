@@ -41,13 +41,17 @@ export const KV = {
   /**
    * GitHub Source: notification cursor and pending retries; per-Issue/PR read cursor shared by notification and polled reads;
    * per-stream cursor, start times by kind, and ETag; default-branch CI state; and per-PR CI fingerprint and revision (`revision`
-   * counts reported CI changes so each produces a distinct Trigger ID).
+   * counts reported CI changes so each produces a distinct Trigger ID). Each per-Issue/PR or per-repository key omits the
+   * repository for the primary one, whose stored keys predate multi-repository support.
    */
-  github: { since: record<string>('github-since'), retries: record<Record<string, Retry>>('github-retry'),
-    cursor: family<string, [number: number]>('github-cursor:'),
-    stream: family<{ since: string; started: Record<string, string>; etag?: string }, [stream: string]>('github-stream:'),
-    branchCi: record<{ branch?: string; failures?: string[]; revision: number }>('github-branch-ci'),
-    ci: family<{ fingerprint: string; revision: number }, [number: number]>('github-ci:') },
+  github: { primary: record<string>('github-primary'),
+    since: family<string, [repository: string]>('github-since', repository => repository ? `:${repository}` : ''),
+    retries: record<Record<string, Retry>>('github-retry'),
+    cursor: family<string, [id: string]>('github-cursor:'),
+    stream: family<{ since: string; started: Record<string, string>; etag?: string }, [id: string]>('github-stream:'),
+    branchCi: family<{ branch?: string; failures?: string[]; revision: number }, [repository: string]>('github-branch-ci',
+      repository => repository ? `:${repository}` : ''),
+    ci: family<{ fingerprint: string; revision: number }, [id: string]>('github-ci:') },
   /**
    * Feishu Source: known chats (`true` for direct messages); per-chat history cursor and active topics mapped from topic ID
    * to last-seen timestamp; and per-polled-thread seen message IDs and initialization flag.

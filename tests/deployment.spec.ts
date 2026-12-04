@@ -65,6 +65,34 @@ describe('setup', () => {
     // A renamed repository is still resolved by its old name; notifications carry GitHub's current full_name.
     expect((await resolveDeployment(machine(), { repository: 'acme/gadgets', cli: 'gh' }, probe, path)).repository).toBe('acme/widgets')
   })
+  it('resolves every configured repository in order, keeps the first primary, and records those the account can only read', async () => {
+    const multi = program(join(dir, 'bin', 'gh-multi'), `case "$2" in
+  user) echo '{"login":"Agent-Bot","id":7}' ;;
+  repos/acme/alpha) echo '{"name":"acme/alpha-canonical","push":true}' ;;
+  repos/acme/beta) echo '{"name":"acme/beta","push":true}' ;;
+  *) echo '{"name":"acme/alpha-canonical","push":true}' ;;
+esac`)
+    const deployment = await resolveDeployment(machine(), { repository: 'acme/alpha, acme/beta, acme/alpha-canonical', cli: multi }, probe, path)
+    expect(deployment.repository).toBe('acme/alpha-canonical')
+    expect(deployment.repositories).toEqual(['acme/alpha-canonical', 'acme/beta'])
+    // The panel writes rows; they take precedence over the legacy single field.
+    const rows = await resolveDeployment(machine(), { repository: 'ignored/legacy', repositories: [{ name: 'acme/alpha' },
+      { name: 'acme/beta' }], cli: multi }, probe, path)
+    expect(rows.repositories).toEqual(['acme/alpha-canonical', 'acme/beta'])
+    // Every repository is checked; one the account can only read stays watched but is recorded as read-only.
+    const readOnly = program(join(dir, 'bin', 'gh-multi-readonly'), `case "$2" in
+  user) echo '{"login":"Agent-Bot","id":7}' ;;
+  repos/acme/alpha) echo '{"name":"acme/alpha","push":true}' ;;
+  repos/acme/beta) echo '{"name":"acme/beta","push":false}' ;;
+  repos/acme/gamma) echo '{"name":"acme/gamma","push":null}' ;;
+esac`)
+    const watched = await resolveDeployment(machine(), { repository: 'acme/alpha, acme/beta', cli: readOnly }, probe, path)
+    expect(watched.repositories).toEqual(['acme/alpha', 'acme/beta'])
+    expect(watched.readOnlyRepositories).toEqual(['acme/beta'])
+    // An unreported push permission counts as no push access, so it is never assumed writable.
+    expect((await resolveDeployment(machine(), { repository: 'acme/alpha, acme/gamma', cli: readOnly }, probe, path)).readOnlyRepositories)
+      .toEqual(['acme/gamma'])
+  })
   it('names what setup needs and where it is set', async () => {
     const needs = (place: string, code: string, values: Record<string, unknown>, github: unknown) =>
       expect(resolveDeployment(machine(), github, probe, path)).rejects.toEqual(setupError(place, code, values))
@@ -74,7 +102,9 @@ describe('setup', () => {
     await needs('github', 'agentCliMissing', { output: `${join(dir, 'missing')} is not an executable file` }, { repository, cli: join(dir, 'missing') })
     await needs('github', 'agentCliMissing', { output: 'bin/gh must be a command name or an absolute path' }, { repository, cli: 'bin/gh' })
     await needs('github', 'agentCliSignedOut', {}, { repository, cli: program(join(dir, 'bin', 'gh-broken'), 'exit 1') })
-    await needs('github', 'repositoryReadOnly', { account: 'Agent-Bot', repository: 'acme/widgets' }, { repository, cli: gh(join(dir, 'bin', 'gh-reader'), 'Agent-Bot', false) })
+    // A repository the account may only read is not an error; it is resolved as a read-only watched repository.
+    const writable = await resolveDeployment(machine(), { repository, cli: gh(join(dir, 'bin', 'gh-reader'), 'Agent-Bot', false) }, probe, path)
+    expect(writable.readOnlyRepositories).toEqual([repository])
     // Signed in, but the account cannot read the repository, or the CLI names no account.
     const unreadable = program(join(dir, 'bin', 'gh-outsider'),
       `case "$*" in\n  "api user") echo '{"login":"Agent-Bot","id":7}' ;;\n  *) echo 'HTTP 404' >&2; exit 1 ;;\nesac`)

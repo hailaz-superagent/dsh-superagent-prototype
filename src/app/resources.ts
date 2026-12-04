@@ -1,5 +1,5 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { readGithub } from '../sources/github-read.ts'
@@ -11,6 +11,7 @@ import { ASSIGNMENTS, INPUTS, assignmentLine, decisionCard, decisionDetails, inp
 import { threadTitle } from './views/records.ts'
 import { transcriptEntry } from './context.ts'
 import { builtInParts, defaultPrompts } from './prompts.ts'
+import { personNameOf } from '../policy.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Commands } from '../infra/commands.ts'
 import type { PromptVersion, Prompts } from './prompts.ts'
@@ -40,9 +41,9 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
   { name: 'ticket/<id>/input/<id>', holds: 'one input it was delivered', executor: true },
   { name: 'trigger/<id>', holds: 'a trigger\'s text, where it went, the message it replies to and the messages around it on its thread',
     executor: true },
-  { name: 'settings', holds: 'settings by block, each with the revision a save names: the small blocks whole, the Policy and the Source '
-    + 'instances summarized' },
-  { name: 'settings/<block>', holds: 'one settings block whole, as orchestrator_settings_save takes it: policy, eval, executor, pause or '
+  { name: 'settings', holds: 'settings by block, each with the revision a save names: the small blocks whole, the People directory, the Policy and '
+    + 'the Source instances summarized' },
+  { name: 'settings/<block>', holds: 'one settings block whole, as orchestrator_settings_save takes it: policy, eval, executor, people, pause or '
     + 'source:<id>' },
   { name: 'prompts', holds: 'the prompt revision each Session reads, the skills, and the saved versions' },
   { name: 'prompts/<revision>', holds: 'one prompt version by number, or current, the one the Session works under', executor: true },
@@ -111,8 +112,21 @@ async function sourcePage(read: Read, source: string, fetch: () => Promise<unkno
 const THREAD_DECISIONS = 5
 const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trigger.actor.id, human: trigger.human, at: trigger.at,
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
+const TRANSCRIPT_PAGE = 200
+/** Read every page of a worker Session's history, oldest first; `events` returns one bounded page per call. */
 async function transcript(host: ResourceHost, ticketId: string) {
-  return (await host.context.sessionController.inspect(workerSessionId(ticketId) as SessionId)).events
+  const address = { kind: 'session' as const, sessionId: workerSessionId(ticketId) as SessionId }
+  const events: SessionEvent[] = []
+  let beforeSeq: number | undefined
+  for (;;) {
+    const page = await host.context.sessionController.events({ address, maxMessages: TRANSCRIPT_PAGE,
+      ...(beforeSeq === undefined ? {} : { beforeSeq }) }, AbortSignal.timeout(30_000))
+    if (page.records.length === 0) break
+    events.unshift(...page.records.map(record => record.event as unknown as SessionEvent))
+    if (!page.hasMore) break
+    beforeSeq = page.records[0]!.event.seq
+  }
+  return events
 }
 
 const ROUTES: readonly Route[] = [
@@ -206,7 +220,12 @@ const ROUTES: readonly Route[] = [
     const commands = read.host.commands.withSignal(read.signal)
     return sourcePage(read, 'feishu', () => feishuRead(commands, ref, read.resource, read.host.feishuPageSize()))
   }],
-  ['github/', read => sourcePage(read, 'github', () => readGithub(read.host.commands.withSignal(read.signal), read.resource))],
+  ['github/', read => {
+    const ticket = read.ticketId ? read.host.store.tickets.get(read.ticketId) : undefined
+    const trigger = ticket ? read.host.store.triggers.get(ticket.origin.triggerId) : undefined
+    const repository = typeof trigger?.meta.repository === 'string' ? trigger.meta.repository : undefined
+    return sourcePage(read, 'github', () => readGithub(read.host.commands.withSignal(read.signal), read.resource, repository))
+  }],
   ['trigger/', async read => {
     const { host, rest, ticketId, offset, signal } = read
     if (!rest || rest.includes('/')) throw new Error('Unknown context resource')
@@ -264,7 +283,9 @@ const ROUTES: readonly Route[] = [
       // Render the input on demand with its resolved source link, matching either its short key or full input ID.
       const input = ticket.inputs.find(item => key(item.id) === part || item.id === part)
       const trigger = input?.kind === 'trigger' ? host.store.triggers.get(input.triggerId) : undefined
-      const card = trigger && input?.kind === 'trigger' ? triggerMessage(trigger, await host.sourceLink(trigger, signal), input.note) : undefined
+      const card = trigger && input?.kind === 'trigger'
+        ? triggerMessage(trigger, await host.sourceLink(trigger, signal), input.note, undefined, personNameOf(host.store.settings(), trigger.actor))
+        : undefined
       const message = input && inputMessage(input, card)
       if (message === undefined) throw new Error('Unknown ticket input')
       body = message
