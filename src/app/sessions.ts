@@ -3,11 +3,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
+import { WorkspaceUnknownSessionError } from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
-import { mandateInstructions, ticketOfSession } from '../executor/dsh.ts'
+import { mandateInstructions, ticketOfSession, workerSessionId } from '../executor/dsh.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { AgentDelivery, messageId } from './delivery.ts'
 import type { Effects } from './effects.ts'
@@ -131,12 +132,20 @@ export class Sessions {
       })
     })
     ctx.on('agent/status', ({ agent, status }) => {
-      if (status === 'idle' && !this.host.closing()) { this.retryHealth.clear(agent.id); this.updateModelHealth() }
+      if (status !== 'idle' || this.host.closing()) return
+      this.retryHealth.clear(agent.id); this.updateModelHealth()
+      // A Ticket that ended while its worker ran archives its Session once the turn is over; one that ended while idle
+      // was archived by the Ticket's end.
+      const ticketId = ticketOfSession(agent.id)
+      if (ticketId !== undefined) void this.archiveEnded(ticketId).catch(error =>
+        this.ctx.logger.warn('dsh-superagent could not archive an ended Ticket\'s Session: %s', String(error)))
     })
   }
   /** Resolves or creates session `id` in workspace `cwd`, initializes its role model, decorates it with prompts/skills/tools, sets `danger-full-access` permissions, and renames it to `title`. */
   async ensure(id: string, cwd: string, title: string, role: 'orchestrator' | 'worker'): Promise<Agent> {
     const ctx = this.ctx
+    // An ended Ticket archives its Executor Session; a person's message that resumes the Ticket unarchives it before it runs again.
+    if (ctx.workspaceRegistry.archivedSessionIds.includes(id as SessionId)) await ctx.workspaceRegistry.unarchiveSession(id as SessionId)
     let result = await ctx.sessionController.resolveAgent(id as SessionId)
     if ('error' in result && result.error.code === 'session/not-found') {
       const workspace = await ctx.workspaceRegistry.create(cwd)
@@ -164,6 +173,21 @@ export class Sessions {
     const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)
     if ('error' in result) throw result.error
     await this.agentDelivery.send(result.agent, key(requestId), text, mode, this.host.lifetime, authorize, accepted)
+  }
+  /**
+   * Archive an ended Ticket's Executor Session, hiding it from the session list while keeping its history and directory.
+   * A worker still running after its Ticket ended is left to its turn's end, which calls this again; a Ticket that resumed,
+   * a Session already archived, one the host never created, and one the host is closing are left alone.
+   */
+  async archiveEnded(ticketId: string): Promise<void> {
+    const ticket = this.host.store.tickets.get(ticketId)
+    if (!ticket?.ended || this.host.closing()) return
+    const sessionId = workerSessionId(ticketId) as SessionId
+    if (this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)) return
+    const agent = this.ctx.agents.get(sessionId)
+    if (agent && agent.status !== 'idle') return
+    try { await this.ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }) }
+    catch (error) { if (!(error instanceof WorkspaceUnknownSessionError)) throw error }
   }
   /** The id of the message `prompt` delivers under `requestId`, which DSH's inbox events name it by. */
   promptedId(requestId: string): MessageId { return messageId(key(requestId)) }

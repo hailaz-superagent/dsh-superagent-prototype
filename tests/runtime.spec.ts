@@ -75,6 +75,10 @@ async function receive(trigger: Trigger, target = runtime) {
   return result
 }
 let services: Record<string, unknown>
+/** Session ids the fake Workspace registry holds archived. */
+let archivedSessions: string[]
+let archiveSession: ReturnType<typeof vi.fn>
+let unarchiveSession: ReturnType<typeof vi.fn>
 /** DSH's job registry the Runtime's Executor reads its workers' shell jobs from. */
 let jobs: ReturnType<typeof jobRegistry>
 /** What worker commands of the startup checks print, by argv; an Error makes the command fail with its message. */
@@ -203,7 +207,11 @@ beforeEach(async () => {
     inspect: vi.fn(async () => ({ events: [] })),
   }
   jobs = jobRegistry()
-  services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
+  archivedSessions = []
+  archiveSession = vi.fn(async (sessionId: string) => { if (!archivedSessions.includes(sessionId)) archivedSessions.push(sessionId) })
+  unarchiveSession = vi.fn(async (sessionId: string) => { const at = archivedSessions.indexOf(sessionId); if (at >= 0) archivedSessions.splice(at, 1) })
+  services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }),
+    get archivedSessionIds() { return archivedSessions }, archiveSession, unarchiveSession }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   for (const cli of [AGENT(), OTHER(), BOT()]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
   const store = new Store(join(directory, 'orchestrator.sqlite')); seed(store); store.close()
@@ -374,6 +382,23 @@ it('ends a ticket on ready when no PR is bound', async () => {
   await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'done locally' })
   expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: expect.objectContaining({ outcome: 'completed' }) })
   await expect(runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'late' })).rejects.toThrow('Ticket ended')
+})
+
+it('archives an ended ticket\'s Executor Session and unarchives it when a person resumes the ticket', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'done locally' })
+  // The report ends the Ticket during the worker's turn; its Session is archived when that turn ends.
+  const agent = agents.get(sessionId)!
+  agent.status = 'idle'
+  runtime.ctx.emit('agent/status', { agent, status: 'idle' } as never)
+  await vi.waitFor(() => expect(archivedSessions).toContain(sessionId))
+  expect(archiveSession).toHaveBeenCalledWith(sessionId, { stopActivity: true })
+  // A person's message on the Ticket's Thread resumes it; the Executor unarchives the Session before continuing it.
+  await receive(feishu('5', '继续修', { mentions: [], root_id: 'om_1' }))
+  await runtime.pump()
+  expect(runtime.store.tickets.get(ticket.id)!.ended).toBeUndefined()
+  await vi.waitFor(() => expect(unarchiveSession).toHaveBeenCalledWith(sessionId))
+  expect(archivedSessions).not.toContain(sessionId)
 })
 
 it('stops a ticket on a person\'s instruction for good, and resumes an ended one on any person\'s message on its thread', async () => {

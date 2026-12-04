@@ -93,6 +93,9 @@ Reviews without a body, such as approvals, also arrive as Triggers and can wake 
 
 - **Ready without a pull request:** a `ready` Report ends the Ticket as completed.
 - **Nothing to do:** an Executor that finds no work for a person to act on, such as a request that does not reproduce or is superseded, reports `dropped`. The Ticket ends without a message, unless a matched rule asks for one, and a person's later message on its Threads resumes it.
+
+When a Ticket ends, its Executor Session is archived once the worker is idle, which hides it from the DSH session list. Its history, directory and Subscriptions remain, and the archived list can restore it. A worker still finishing its turn is archived when that turn ends. A person's message that resumes the Ticket unarchives the Session before its next Assignment starts. A `blocked` or `failed` Report leaves the Ticket open, so its Session stays visible.
+
 ### Pull requests
 
 A Ticket follows the pull request it started from once its Executor reports it. It also follows each pull request opened from its branch once reported by the Executor or found by the GitHub Source. Reopened pull requests are followed again.

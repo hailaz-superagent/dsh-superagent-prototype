@@ -238,8 +238,12 @@ export async function startRuntime(seed?: (store: Store) => void) {
   const webServer = { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }
   const jobs = jobRegistry(id => agents.get(id))
   const subagents = subagentRuntime(agents)
+  const archivedSessions: string[] = []
+  const workspaceRegistry = { create: async (cwd: string) => ({ id: cwd }), get archivedSessionIds() { return archivedSessions },
+    archiveSession: vi.fn(async (sessionId: string) => { if (!archivedSessions.includes(sessionId)) archivedSessions.push(sessionId) }),
+    unarchiveSession: vi.fn(async (sessionId: string) => { const at = archivedSessions.indexOf(sessionId); if (at >= 0) archivedSessions.splice(at, 1) }) }
   const services = { agents, llm: { resolveCallConfig: vi.fn(async (value: unknown) => value) }, sessionController: controller,
-    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer,
+    sessionPersistence: persistence, workspaceRegistry, permissionPresets: { set: () => {} }, subprocess, webServer,
     jobs: jobs.service, subagents: subagents.service }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
@@ -294,6 +298,6 @@ export async function startRuntime(seed?: (store: Store) => void) {
   /** A step of the worker claims what waits for it, and is cut off before the Session took it. */
   const claim = (sessionId: string) => { claims.get(sessionId)!() }
   return { runtime, ctx, directory, agents, tools, deliveries, relays, candidates, runTool, route, acceptedTicket, api, controller, subprocess, hooks, resolveDefault, stop,
-    jobs, subagents, step, claim }
+    jobs, subagents, workspaceRegistry, step, claim }
 }
 export type Host = Awaited<ReturnType<typeof startRuntime>>
