@@ -9,6 +9,8 @@ import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
   from './prompts.ts'
 import { policyVersion } from '../policy.ts'
+import { QqBindService } from './qq-bind.ts'
+import { QqPairService } from './qq-pair.ts'
 import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
 import { UserError, type EngineForPeople, type Ticket } from '../core/index.ts'
@@ -148,8 +150,27 @@ const PromptsQuery = z.object({ revision: count.optional(), offset: count.defaul
 const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-9-]*$/)])
 const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
+/** The only Source kind whose configuration a QR scan fills in, because only the QQ Source publishes an appId and appSecret. */
+const BINDABLE = 'qq'
+/** The only Source kind that admits people through a pairing code: its bot receives the code in QQ. */
+const PAIRABLE = 'qq'
+/**
+ * Rejects a binding request for a Source that does not exist, or whose kind has no QR binding: only the QQ Source
+ * publishes the appId and appSecret a scan fills in, so any other kind is a client error rather than a missing route.
+ */
+function bindable(runtime: HttpHost, id: string): void {
+  const instance = runtime.sources.instances().find(item => item.id === id)
+  if (!instance) throw new RouteError(404, 'Source not found')
+  if (instance.kind !== BINDABLE) throw new RouteError(400, `The ${instance.kind} Source does not support QR binding`)
+}
+/** Rejects a pairing request for a Source that does not exist, or whose kind cannot issue pairing codes. */
+function pairable(runtime: HttpHost, id: string): void {
+  const instance = runtime.sources.instances().find(item => item.id === id)
+  if (!instance) throw new RouteError(404, 'Source not found')
+  if (instance.kind !== PAIRABLE) throw new RouteError(400, `The ${instance.kind} Source does not support pairing codes`)
+}
 
-function routes(runtime: HttpHost): Routes {
+function routes(runtime: HttpHost, bind: QqBindService, pair: QqPairService): Routes {
   const { store } = runtime
   const ticket = (id: string) => { if (!store.tickets.get(id)) throw new RouteError(404, 'Ticket not found'); return id }
   const promptBody = (input: { body: (maxBytes?: number) => Promise<unknown> }) => input.body(4 * runtime.machine.promptMaxChars.get() + 4096)
@@ -161,6 +182,14 @@ function routes(runtime: HttpHost): Routes {
     'GET sources': () => sourcesStatus(views(runtime), runtime.health, setupState(runtime)),
     'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir),
     'POST sources/:id/labels': ({ params }) => runtime.settings.refreshLabels(params.id),
+    'POST sources/:id/bind': ({ params }) => { bindable(runtime, params.id); return bind.start(params.id) },
+    // The credentials of a finished scan are in this response only; later reads of the same session omit them.
+    'GET sources/:id/bind': ({ params }) => { bindable(runtime, params.id); return bind.status(params.id) },
+    'DELETE sources/:id/bind': ({ params }) => { bindable(runtime, params.id); bind.cancel(params.id); return { cancelled: true } },
+    // A pairing code is stored in the Source's own KV entry, so it survives a restart until it expires or is replaced.
+    'POST sources/:id/pair': ({ params }) => { pairable(runtime, params.id); return pair.issue() },
+    'GET sources/:id/pair': ({ params }) => { pairable(runtime, params.id); return pair.status() },
+    'DELETE sources/:id/pair': ({ params }) => { pairable(runtime, params.id); pair.cancel(); return { cancelled: true } },
     'GET threads': ({ query }) => {
       const { filter, offset, limit } = ThreadsQuery.parse(query)
       return threadList(views(runtime), filter, offset, limit)
@@ -230,8 +259,12 @@ function match(table: Routes, method: string, segments: string[]) {
 }
 export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
   if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
-  const table = routes(runtime)
+  // QR binding sessions hold unsaved credentials in memory only, so they are born and dropped with these routes.
+  const bind = new QqBindService()
+  const pair = new QqPairService(runtime.store)
+  const table = routes(runtime, bind, pair)
   const disposers = [
+    () => { bind.dispose() },
     ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }

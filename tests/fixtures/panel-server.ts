@@ -308,6 +308,18 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     const added = Object.values(server.joining ?? {}); server.joined = { ...server.joined, ...server.joining }; server.joining = undefined
     return { added }
   } },
+  // QR binding of the QQ Source. These fixtures expose no QQ Source, so the panel never opens a scan here.
+  'POST sources/:id/bind': { answer: ({ params }) => params.id === 'qq' ? { state: 'pending' }
+    : refuse(400, `The ${params.id} Source does not support QR binding`) },
+  'GET sources/:id/bind': { answer: ({ params }) => params.id === 'qq' ? { state: 'idle' }
+    : refuse(400, `The ${params.id} Source does not support QR binding`) },
+  'DELETE sources/:id/bind': { answer: () => ({ cancelled: true }) },
+  // Pairing code of the QQ Source. These fixtures expose no QQ Source either, so the panel never issues one here.
+  'POST sources/:id/pair': { answer: ({ params }) => params.id === 'qq' ? { code: 'ABCD1234',
+    expiresAt: new Date(Date.now() + 600_000).toISOString() } : refuse(400, `The ${params.id} Source does not support pairing codes`) },
+  'GET sources/:id/pair': { answer: ({ params }) => params.id === 'qq' ? {}
+    : refuse(400, `The ${params.id} Source does not support pairing codes`) },
+  'DELETE sources/:id/pair': { answer: () => ({ cancelled: true }) },
   'GET threads': { query: ['filter', 'offset', 'limit'], answer: () => page(server.threads) },
   'GET threads/:key': { query: ['limit', 'before', 'around'], answer: ({ params, query }) => {
     const found = server.threadPages(params.key, query)

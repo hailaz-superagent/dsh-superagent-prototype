@@ -344,6 +344,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
+| `src/app/qq-bind.ts` | `QqBindService`: one in-memory QR binding session per Source, its phase, its QR image and the credentials the panel receives once, and `renderQrDataUrl`, the SVG data URL of a scan link rendered in the host |
+| `src/app/qq-pair.ts` | `QqPairService`: issues, reads and cancels the QQ Source's one pairing code through the KV record it shares with the bot, and the shapes the panel's routes return |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
 | `src/app/views/records.ts` | The rows the views share: Triggers, Tickets, Threads, Decisions and Channel links, and `ownersOf`, the owners of follow-ups as one request reads them |
 | `src/app/views/tickets.ts` | The Ticket lists by stage, a Ticket's page, the Mandate basis facts and the Executor's load |
@@ -392,6 +394,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/weixin-ack.ts` | The slow-reply acknowledgement timer, cancelled by a real reply |
 | `src/sources/weixin-audio.ts` | Minimal WAV reader that strips the RIFF container for PCM voice sends |
 | `src/sources/weixin-outbound.ts` | Outbound WeChat media: local Markdown/`MEDIA:` paths into uploaded image, video, voice and file items |
+| `src/sources/qq-shared.ts` | The QQ Source name, its Trigger, Thread and channel-thread ids, the image keys of a message, and the reply splitter `splitQqText` |
+| `src/sources/qq.ts` | The QQ kind: configuration schema, Policy admission rows, scope, `qq` health, reply Channel, environment values and the watch loop that restarts the connection when its credentials change |
+| `src/sources/qq-live.ts` | The in-process QQ bot long connection: SDK adapter, message-to-Trigger mapping, inbound attachment download, passive/active reply sender, and the runner |
+| `src/sources/qq-pair.ts` | The QQ Source's pairing code and chat commands: the shared KV record, code generation/parsing/checks, and the pre-Trigger handler for enrollment, `/status`, `/stop` and `/retry` |
+| `src/qq-watch.ts` | The QQ plugin entry, exported as `./qq-watch`: registers the `qq` kind and runs its long connection |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
@@ -399,6 +406,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/route.ts` | The tabs, the settings groups, the typed routes that `parseRoute` reads, and the route memory with the settings group opened last |
 | `src/client/overview.tsx` | The overview |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
+| `src/client/qq-bind.tsx` | The binding block of a QQ Source card: opens a scan, shows its QR image, polls until the credentials arrive and writes them into the card's draft |
+| `src/client/qq-pair.tsx` | The pairing block of a QQ Source card: generates a one-time code, shows it as `XXXX-XXXX` with its countdown, and reports an expired or used code |
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
 | `src/client/settings-kit.tsx` | The building blocks of settings blocks: the settings the stage groups share, `useBlockDraft`, the fields, among them a Source kind's, and the history of saves |
@@ -415,7 +424,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/locales.ts` | All copy in both languages, and the glossary of [001 Domain model](001-domain.md) |
 | `src/client/client.css`, `css.d.ts` | The panel's stylesheet, loaded as text |
 
-`src/sources/github.ts`, `src/sources/feishu.ts`, `src/wecom-watch.ts` and `src/weixin-watch.ts` are the entries of the Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch`, `./feishu-watch`, `./wecom-watch` and `./weixin-watch`. The bundle's `cordis.patch.yml` inserts the five plugins, with Feishu, WeCom and personal WeChat disabled.
+`src/sources/github.ts`, `src/sources/feishu.ts`, `src/wecom-watch.ts`, `src/weixin-watch.ts` and `src/qq-watch.ts` are the entries of the Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch`, `./feishu-watch`, `./wecom-watch`, `./weixin-watch` and `./qq-watch`. The bundle's `cordis.patch.yml` inserts the six plugins, with Feishu, WeCom, personal WeChat and QQ disabled.
 
 ## Tests
 
@@ -431,6 +440,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/wecom.spec.ts` | The WeCom Source: Trigger mapping, Policy scope and admission rows, environment values, thread context, bridge response validation and cursor polling |
 | `tests/wecom-live.spec.ts` | The WeCom long connection: callback, topic and outbound media mapping, passive and active replies, runner lifecycle, credentials, SDK reconnect and a real WebSocket round trip |
 | `tests/weixin.spec.ts` | The personal WeChat Source: message and quote rendering, Trigger mapping, Policy and environment, login files, protocol requests, cursor and context tokens, media decryption |
+| `tests/qq.spec.ts`, `tests/qq-live.spec.ts` | The QQ Source: configuration, Trigger and Thread mapping, Policy scope, admission rows and the gate's refusal of an emptied allowlist, reply chunking; its long connection: connection health, runner lifecycle, inbound media, passive and active replies, and a real SDK round trip over a fake gateway |
+| `tests/qq-bind.spec.ts` | The QQ binding session: the phases of a scan and its QR image, the credentials delivered once, an expired or failed scan, the callbacks of a replaced session, a cancel, the host-rendered SVG data URL, and its three routes, refused for a Source of another kind |
+| `tests/qq-command.spec.ts` | The QQ chat commands: parsing, the allowlist gate, the `/status`/`/stop`/`/retry` branches, and the runner's interception ahead of `ctx.receive` |
+| `tests/qq-pair.spec.ts` | The QQ pairing code: generation format, ten-minute TTL and its boundary, hyphen/case tolerance, single use, the KV round trip, and the enrollment branches |
+| `tests/qq-pair-panel.spec.ts` | The QQ pairing code: its three routes, its ten-minute lifetime in the KV record the bot reads, a code grouped as `XXXX-XXXX` still matching, a replaced code retired, a used code reported, and the routes refused for a Source of another kind |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts`, `tests/wecom-image.spec.ts` | The Thread window of assessments, and Feishu and WeCom bridge image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
 | `tests/background.spec.ts` | Waiting for a worker's shell jobs and subagents: an end that woke it, and a host that stops |
