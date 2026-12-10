@@ -6,12 +6,15 @@ import type { SetupProblem } from '../setup.ts'
 import type { SourceContext } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import type { Outbox } from './outbox.ts'
+import type { Settings } from './settings.ts'
 import type { Store } from './store.ts'
 
 export interface SourceContextDeps {
   readonly store: Pick<Store, 'atomic' | 'get' | 'set' | 'delete' | 'keys' | 'threads' | 'tickets' | 'triggers' | 'read'>
   readonly outbox: Pick<Outbox, 'send'>
-  readonly engine: Pick<EngineForSources, 'bindThread' | 'threadClosed'>
+  readonly engine: Pick<EngineForSources, 'bindThread' | 'threadClosed' | 'stopTicket' | 'retryTicket'>
+  /** Settings blocks, so a Source can read the Policy and enroll a person who proved they own an address. */
+  readonly settings: Pick<Settings, 'block' | 'save'>
   readonly commands: Commands
   readonly sources: SourceRegistry
   /** Throws when accessed before initial setup completes. */
@@ -61,6 +64,21 @@ export function sourceContextOf(deps: SourceContextDeps, kind: { kind: string; h
       open: () => store.tickets.open(),
       bindThread: (id, thread, own) => { deps.engine.bindThread(id, thread, own) },
       threadClosed: (thread, outcome, at) => { deps.engine.threadClosed(thread, outcome, at) },
+      stop: (id, reason) => { deps.engine.stopTicket(id, reason) },
+      retry: id => { deps.engine.retryTicket(id) },
+    },
+    policy: {
+      allowed: kind => policyPart(deps.settings.block('policy').value, kind).allowed,
+      enroll: async (kind, entry) => {
+        // Read the block once and save it under that revision, so a concurrent panel save conflicts instead of being overwritten.
+        const { value, revision } = deps.settings.block('policy')
+        const policy = value as { sources?: Record<string, Record<string, unknown> & { allowed?: { id: string; name?: string }[] }> }
+        const part = policyPart(value, kind)
+        const allowed = part.allowed.some(item => item.id === entry.id)
+          ? part.allowed.map(item => item.id === entry.id ? entry : item)
+          : [...part.allowed, entry]
+        await deps.settings.save('policy', { ...policy, sources: { ...policy.sources, [kind]: { ...part, allowed } } }, revision, 'sync')
+      },
     },
     triggers: { get: id => store.triggers.get(id), latest: thread => store.read.threadTriggers(thread, 1)[0] },
     notify: message => { deps.outbox.send(message) },
@@ -69,4 +87,11 @@ export function sourceContextOf(deps: SourceContextDeps, kind: { kind: string; h
       health.get(entry)?.set(value)
     },
   }
+}
+
+/** One Source kind's part of the Policy block as stored, defaulting to nobody allowed. */
+function policyPart(value: unknown, kind: string): { allowed: { id: string; name?: string }[] } & Record<string, unknown> {
+  const sources = (value as { sources?: Record<string, Record<string, unknown> & { allowed?: { id: string; name?: string }[] }> }).sources
+  const part = sources?.[kind] ?? {}
+  return { ...part, allowed: part.allowed ?? [] }
 }
