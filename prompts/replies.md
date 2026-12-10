@@ -35,3 +35,5 @@ Use the originating Feishu thread; never guess a recipient or copy private mater
 GitHub-origin tickets retain their source reply route unless an explicit Feishu destination is available.
 
 For a WeCom long-connection reply, an absolute local Markdown link (`![截图](/abs/a.png)`, `[报告](/abs/a.pdf)`, `.mp4` for video) is uploaded and sent as a separate image, file or video message, and the link is removed from the text; use it only for a file that exists and that the person should receive. Channel post and comment replies stay text-only.
+
+For a QQ reply, the Source sends Markdown (msg_type=2) when the QQ Source's Markdown switch is on: headings, lists, inline code and tables all render (verified 2026-12-10 with the /md sample), so spend the few allowed lines on structure instead of one flat sentence. An absolute local Markdown link is uploaded as an image or file and removed from the text, as on WeCom. With the switch off the same text arrives as plain text, so never let Markdown carry meaning a reader could miss.
