@@ -1,6 +1,6 @@
 /** Shared tool primitives and schemas for the main and executor Sessions. */
 import { z } from 'zod'
-import { IM_WORDS, wordCount } from '../../infra/text.ts'
+import { IM_TEXT_MAX, checkImText, imLimitOf, wordCount } from '../../infra/text.ts'
 import { resourceGrammar } from '../resources.ts'
 
 export interface Tool<S extends z.ZodType = z.ZodType> {
@@ -12,9 +12,22 @@ export interface Tool<S extends z.ZodType = z.ZodType> {
 export type RegisterTool = <S extends z.ZodType>(name: string, description: string, schema: S, execute: Tool<S>['execute']) => void
 export const tool = <S extends z.ZodType>(definition: Tool<S>): Tool => definition as unknown as Tool
 
-/** Human-facing acknowledgement text, constrained to `IM_WORDS` regardless of which channel it is posted to. */
+/**
+ * Human-facing acknowledgement text. The schema refuses only absurd input: the channel it is posted to decides its limit,
+ * which `checkAcknowledgement` applies when the tool runs.
+ */
 export const AcknowledgementSchema = z.string().trim().min(1)
-  .refine(text => wordCount(text) <= IM_WORDS, `An acknowledgement has at most ${IM_WORDS} words (Chinese uses word segmentation); write one short sentence.`)
+  .refine(text => text.length <= IM_TEXT_MAX, `An acknowledgement has at most ${IM_TEXT_MAX} characters.`)
+/**
+ * Refuses an acknowledgement longer than the channel that posts it allows: `IM_CHAR_MAX` characters on QQ, whose Source
+ * chunks a long reply into messages itself, and `IM_WORDS` words elsewhere (also when the channel is unknown).
+ */
+export function checkAcknowledgement(text: string, source: string | undefined): string {
+  const limit = imLimitOf(source)
+  if ('chars' in limit) return checkImText(text, source)
+  if (wordCount(text) > limit.words) throw new Error(`An acknowledgement has at most ${limit.words} words (Chinese uses word segmentation); write one short sentence.`)
+  return text
+}
 /**
  * Builds the `orchestrator_read` tool, scoping allowed resource patterns to the main Session or to an
  * Executor Session (which may read only its own ticket and messages that reached it).

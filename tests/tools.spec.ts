@@ -6,13 +6,16 @@ import { UserError } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
 import { RESOURCES } from '../src/app/resources.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
-import { IM_WORDS, NOTE_WORDS } from '../src/infra/text.ts'
+import { IM_CHAR_MAX, IM_TEXT_MAX, IM_WORDS, NOTE_WORDS, checkImText, imLimitOf } from '../src/infra/text.ts'
+import { qqKind } from '../src/sources/qq.ts'
+import { qqTrigger } from '../src/sources/qq-live.ts'
 import { CHAT, feishu, startRuntime, type Host } from './fixtures/host.ts'
 
 let h: Host
 beforeEach(async () => { h = await startRuntime() })
 afterEach(async () => { await h.stop() })
 const words = (count: number) => Array.from({ length: count }, () => 'word').join(' ')
+const QQ_USER = 'user-1'
 const read = (resource: string, page: { offset?: number; limit?: number } = {}) =>
   h.runTool(h.runtime.masterId, 'orchestrator_read', { resource, ...page })
 
@@ -261,6 +264,71 @@ it('checks an acknowledgement against the IM word limit, not a character count',
   const accept = (acknowledgement: string) => h.route({ kind: 'accept', trigger_id: trigger.id, title: 'Fix', worktree_name: 'fix-regression', acknowledgement })
   await expect(accept(words(IM_WORDS + 1))).rejects.toThrow(`at most ${IM_WORDS} words`)
   expect(await accept(words(IM_WORDS))).toMatchObject({ decision: 'accept', ticket: { title: 'Fix' } })
+})
+
+/** A QQ Source with its one allowed user, on the fixture's Feishu and GitHub ones; nothing holds the long connection here. */
+function addQqSource() {
+  h.runtime.sources.register(qqKind)
+  const settings = h.runtime.store.settings()
+  h.runtime.store.saveSettings({ ...settings,
+    sources: { ...settings.sources, qq: { enabled: true, config: { appId: 'app-1', appSecret: 'secret-1' } } },
+    policy: { ...settings.policy, sources: { ...settings.policy.sources, qq: { allowed: [{ id: QQ_USER }] } } } })
+}
+/** A direct QQ message from `QQ_USER`, which its admitted Source makes an explicit request. */
+const qq = (id: string, text: string) => qqTrigger({ kind: 'c2c', messageId: `msg-${id}`, timestamp: '2026-09-09T00:00:05Z', content: text,
+  author: { id: QQ_USER } })!
+
+it('measures a QQ message in characters and every other channel in words', () => {
+  for (const source of ['feishu', 'wecom', 'weixin', 'github', undefined]) expect(imLimitOf(source)).toEqual({ words: IM_WORDS })
+  expect(imLimitOf('qq')).toEqual({ chars: IM_CHAR_MAX })
+  // The same text passes on QQ and is refused on Feishu, which is the whole point of the per-channel limit.
+  expect(checkImText(words(300), 'qq')).toBe(words(300))
+  expect(() => checkImText(words(300), 'feishu')).toThrow(`maximum is ${IM_WORDS}`)
+  expect(() => checkImText('字'.repeat(IM_CHAR_MAX + 1), 'qq')).toThrow(`IM message has ${IM_CHAR_MAX + 1} characters; maximum is ${IM_CHAR_MAX}.`)
+  expect(checkImText('字'.repeat(IM_CHAR_MAX), 'qq')).toHaveLength(IM_CHAR_MAX)
+  // Without a Source the words limit applies, never the wider QQ one.
+  expect(() => checkImText(words(IM_WORDS + 1), undefined)).toThrow(`maximum is ${IM_WORDS}`)
+})
+
+it('takes a long reply on QQ and refuses the same text on Feishu', async () => {
+  addQqSource()
+  const feishuTicket = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const qqTicket = await h.acceptedTicket(qq('2', '修复这个 bug'))
+  for (const { sessionId } of [feishuTicket, qqTicket]) await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'reviewed' })
+  const reply = ({ ticket }: typeof feishuTicket, text: string) => h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text })
+  const long = words(300)
+  await expect(reply(feishuTicket, long)).rejects.toThrow(`maximum is ${IM_WORDS}`)
+  // The QQ Source chunks a long reply into messages itself, so the same text waits in the outbox instead of being refused.
+  expect(await reply(qqTicket, long)).toEqual({ status: 'pending' })
+  expect(await reply(qqTicket, '字'.repeat(1200))).toEqual({ status: 'pending' })
+  await expect(reply(qqTicket, '字'.repeat(IM_CHAR_MAX + 1))).rejects.toThrow(`IM message has ${IM_CHAR_MAX + 1} characters; maximum is ${IM_CHAR_MAX}.`)
+  // Feishu holds it to words: a 4001-character Chinese text is over that limit long before any character count.
+  await expect(reply(feishuTicket, '字'.repeat(IM_CHAR_MAX + 1))).rejects.toThrow(`maximum is ${IM_WORDS}`)
+})
+
+it('holds the acknowledgement of a QQ request and its ticket notes to characters', async () => {
+  addQqSource()
+  const trigger = qq('3', '修复这个 bug'), other = qq('4', '再修一个')
+  for (const item of [trigger, other]) h.runtime.receive(item)
+  await h.runtime.idle()
+  const accept = (item: typeof trigger, acknowledgement: string) =>
+    h.route({ kind: 'accept', trigger_id: item.id, title: 'Fix', worktree_name: 'fix-regression', acknowledgement })
+  // 1200 Chinese characters are 1200 words, which no other channel takes; QQ counts characters.
+  const accepted = await accept(trigger, '字'.repeat(1200)) as { ticket: { ticket_id: string } }
+  await expect(accept(other, '字'.repeat(IM_CHAR_MAX + 1))).rejects.toThrow(`IM message has ${IM_CHAR_MAX + 1} characters; maximum is ${IM_CHAR_MAX}.`)
+  const ticketId = accepted.ticket.ticket_id
+  // A note goes to the worker, not to a conversation, yet the ticket's own channel sets its limit.
+  const note = (text: string) => h.runTool(h.runtime.masterId, 'orchestrator_ticket_note', { ticket_id: ticketId, text })
+  expect(await note(words(300))).toMatchObject({ ticket: { ticket_id: ticketId } })
+  await expect(note('字'.repeat(IM_CHAR_MAX + 1))).rejects.toThrow(`IM message has ${IM_CHAR_MAX + 1} characters; maximum is ${IM_CHAR_MAX}.`)
+  // The schema still refuses absurd input, which no channel would take.
+  await expect(note('字'.repeat(IM_TEXT_MAX + 1))).rejects.toThrow()
+  // The worker's acknowledgement is posted where the message it answers was written, so it is measured the same way.
+  const follow = qq('5', '还有一个问题')
+  h.runtime.receive(follow); await h.runtime.idle()
+  const ack = (text: string) => h.runTool(`worker-${ticketId}`, 'orchestrator_ack', { trigger_id: follow.id, text })
+  expect(await ack('字'.repeat(1200))).toMatchObject({ trigger_id: follow.id })
+  await expect(ack('字'.repeat(IM_CHAR_MAX + 1))).rejects.toThrow(`IM message has ${IM_CHAR_MAX + 1} characters; maximum is ${IM_CHAR_MAX}.`)
 })
 
 it('saves a settings block by name, a Source\'s block with the Source\'s id', async () => {
