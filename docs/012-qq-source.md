@@ -72,6 +72,7 @@ Thread 按会话聚合：同一单聊或同一群的后续消息落在同一个 
 | `appSecret` | 空 | 机器人 AppSecret，保存在本机 0600 的 Superagent 状态库；不写进仓库、不进日志、不回显 |
 | `directMessages` | `true` | 是否接收单聊 |
 | `groups` | `true` | 是否接收群里 @ 机器人的消息 |
+| `markdown` | `false` | 回复是否以 Markdown（`msg_type=2`）发送；需要机器人**已开通** QQ 开放平台的 markdown 权限，未开通时开启会让发送被拒（实现会降级为纯文本并上报错误，见第 10 节） |
 | `maxChars` | `1500` | 一条回复的最大字符数，超出的回复按段落/句子切成多条依次发送 |
 | `replyWindowMs` | `0` | 被动回复窗口；`0` 跟随 QQ 平台窗口（约 5 分钟） |
 
@@ -193,7 +194,7 @@ Thread 按会话聚合：同一单聊或同一群的后续消息落在同一个 
 | 纯文本（被动回复） | ✅ | 窗口内带 `msg_id` |
 | 纯文本（主动消息） | ⚠️ | 走开放平台主动消息接口；机器人没有主动消息权限时如实失败并记健康 |
 | 图片 / 文件 | ✅ | 正文里的本地绝对路径 Markdown 链接，上传后发送 |
-| Markdown 富文本 | ❌ | 默认按纯文本发送（`msg_type: 0`），不依赖机器人的 Markdown 权限 |
+| Markdown 富文本 | ✅（需权限） | 面板开关 `markdown` 打开后按 `msg_type=2` 发送；机器人未开通 markdown 权限时发送被拒，实现降级为纯文本并记健康（第 10 节） |
 | 流式输出、贴纸、语音合成 | ❌ | 本 agent 没有对应产出，明确不做 |
 
 ## 6. 接入步骤
@@ -267,8 +268,9 @@ pnpm test
 1. **AppID 必须独占**：同一个 AppID 只允许一条长连接。若另一个进程（例如另一个 profile 的 QQ 机器人插件）也在用同一 AppID，两条连接会互相踢、消息会重复或丢失。启用前请确认归属，或为 superagent 单独申请一个机器人。
 2. **主动消息需要权限**：窗口外的回复改走开放平台主动消息接口；机器人没有该权限时发送会失败。实现不会伪装成功：健康置 `error`，outbox 记录失败。
 3. **未 @ 的群消息不建 Thread 上下文**：这类消息仍会形成 Trigger，但 `scope().observed` 为 `false`，默认在准入层被拒，因此不会先记进 Thread 等后续 @ 时被看见（实施方案 §5.5 曾倾向「记进 Thread 不建单」，实现选择了与 WeCom 一致的准入路径；如需该行为，要把 `scope()` 的 `observed` 打开并在准入表里为 `unlistedUnaddressed` 选择 `inferred`）。
-4. **首期不做**：引用消息的可视化引用块、贴纸、频道（guild）与私信（dm）场景、流式输出、Markdown 富文本、语音合成。
+4. **首期不做**：引用消息的可视化引用块、贴纸、频道（guild）与私信（dm）场景、流式输出、语音合成。
 5. **未验证（P3）**：真实 QQ 机器人的线上连通（手机 QQ 发消息 → 建单 → 回复出现 → 断开后健康变 `error`、恢复后回 `ready`）没有执行，受 AppID 归属与外网条件限制；本文第 6.3 节是该验证的步骤。
+6. **Markdown 出站**：开关、降级与 `/md` 的实现细节见第 10 节；真实机器人的 markdown 权限与表格渲染、以及无权限时平台返回的错误原文同样未实测（第 10.7 节）。
 
 ## 9. 配对码与命令
 
@@ -307,7 +309,7 @@ pnpm test
 - 机器人发的消息（`human: false`）不走配对与命令，防止自回环。
 - `enroll` 失败时回「加入名单失败，请稍后再试」，`qq` 健康置 `error`，并且**不**标记 `usedAt`，用户可以再试一次。
 
-### 9.2 三个消息命令
+### 9.2 四个消息命令
 
 只对**已在名单里**的发送者生效（名单取自 `ctx.policy.allowed('qq')`）；不在名单里回「你不在名单里，请先在面板生成配对码」。命令一律**不建 Trigger**。
 
@@ -316,6 +318,7 @@ pnpm test
 | `/status` | 列出**本会话 Thread** 相关的未结束工单：id 前 8 位、标题、状态、最近更新时间（`MM-DD HH:mm`，部署本机时钟），按更新时间倒序 | 有：`进行中的工单 N 个：` + 每行 `• <id8> <标题> · <状态> · 更新 <时间>`；没有：`当前没有进行中的工单` |
 | `/stop` | 对本会话每个未结束工单调用 `ctx.tickets.stop(id, 'stopped from QQ')` | `已停止 <id8>[、<id8>]`；没有：`没有可停止的工单` |
 | `/retry` | 按更新时间从新到旧，对本会话的工单逐个尝试 `ctx.tickets.retry(id)`，第一个被引擎接受的即成功 | `已重试 <id8>`；全部被拒：`没有可重试的工单` |
+| `/md` | Markdown 出站自检：开关打开时回一条固定样例（标题、加粗/斜体、列表、行内代码、表格），开关关闭时只回提示 | 开启：样例 Markdown 原文；关闭：`Markdown 未开启：请在面板打开 QQ Source 的 Markdown 开关（需机器人已开通权限）` |
 
 识别规则：忽略大小写，允许中文全角斜杠 `／`，命令后可带参数（参数被忽略）；`status`、`/stat`、`/statuses` 都不算命令，仍按普通消息进入 `ctx.receive`。
 
@@ -353,3 +356,110 @@ pnpm typecheck                                                                  
 2. 配对码只认整条消息；面板 UI 若把码和说明文字一起展示，用户需要只发码本身。
 3. 命令回复的工单状态取自最近一次 Assignment 的报告（进行中/等待回复/受阻/失败/已结束等），不是面板级的完整状态机展示。
 4. 未验证（P3）：真实 QQ 机器人与真实面板生成配对码的端到端联调（面板侧写入 `qq-pair` 记录后由手机 QQ 发码绑定），受 AppID 归属与外网条件限制。
+
+## 10. Markdown 出站
+
+### 10.1 能力来源
+
+Markdown 是 QQ 开放平台的**消息类型**，不是渲染层的装饰：纯文本是 `msg_type=0`，Markdown 是 `msg_type=2`（报文里是 `markdown: { content }` 而不是 `content`）。所以它由 SDK 的两个能力决定：
+
+| 位置 | 取值 | 作用 |
+| --- | --- | --- |
+| `new QQBot({ markdownSupport })` | `credentials.markdown === true` | 「机器人是否具备 Markdown 权限」，SDK 默认 `false`；它会改变 `sendText` 的自动选择 |
+| `bot.sendMarkdown(target, content)` | 出站走这条 | 明确发 `msg_type=2` |
+| `bot.send({ target, msgType, content })` | 降级走这条 | 明确发 `msg_type=0`（见 10.3） |
+
+`src/sources/qq-live.ts` 的窄接口 `QqBot` 相应新增 `sendMarkdown?(target, content)`；它是**可选**成员，与 `sendMedia?` 同一种写法，既让 SDK 适配器实现它，也让既有测试里的假 bot 不必跟着改。
+
+### 10.2 权限前提
+
+- 机器人必须在 QQ 开放平台**开通 markdown 权限**，否则 `msg_type=2` 会被平台拒绝（典型是 400 / 无权限），回复发不出去。
+- 因此 `markdown` 默认 `false`：没开通权限的机器人保持默认即可，行为与之前完全一致（纯文本 `msg_type=0`）。
+- `markdown` 是 SDK 的**构造参数**，改开关等于换一种连接方式，所以 `sameQqConfig()` 把它纳入比较：面板上切换开关后，watch 循环会在下一个 tick（3 秒）断开重连，不需要重启进程。
+
+### 10.3 出站与降级
+
+`sendQqReply()` 的结构未变：先按 `maxChars` 切块，再逐块走「窗口内被动回复（带 `msg_id`）→ 失败或窗口外改主动消息」的既有分支。差异只在**单块怎么发**：
+
+```text
+for each chunk:
+  markdown 开:
+    try  sendMarkdown(target, chunk)      # msg_type=2
+    fail → report health error            # 「Markdown 被拒，已降级为纯文本：<错误摘要>」
+         → sendText(target, chunk)        # 同一块改纯文本，回复不丢
+  markdown 关:
+    sendText(target, chunk)               # 与之前完全一致
+```
+
+降级的三条判定：
+
+1. **逐块降级**：一块被拒只影响这一块，其它块仍按 Markdown 尝试；长回复被切成 8 块就最多 8 条错误记录。
+2. **降级后仍算被动回复**：被动分支里 markdown 失败、纯文本成功时，这块仍计入 QQ 的「一条消息最多 5 条被动回复」额度，不会因为先失败一次就白白消耗或提前转主动。
+3. **不吞失败**：`sendMarkdown` 的错误一律上报 `qq` 健康 `error`，`detail` 为 `Markdown 被拒，已降级为纯文本：<错误摘要>`；若降级后的纯文本也发送失败，则仍按原有主动消息失败路径上报并抛出，由 outbox 记录失败——不伪装成功。
+
+加粗注意点（实现依据）：SDK 的 `sendText` 在 `markdownSupport: true` 时会**自动改发 `msg_type=2`**（`buildMessageBody` / `buildProactiveBody`）。若降级直接调 `bot.sendText`，等于再发一次 Markdown，降级就是空操作。因此适配器在 `markdown` 打开时把 `sendText` 实现为显式纯文本（`bot.send({ msgType: MsgType.TEXT, content })`），这样：
+
+- 「降级」在协议层真的是 `msg_type=0`，与未开权限时的报文一致；
+- `markdown` 关闭时仍原样调用 `bot.sendText`，报文与改造前逐字段相同（有 `msg_id` 时 `msg_seq` 仍由 SDK 生成）。
+
+### 10.4 `/md` 用法
+
+名单内的人给机器人发 `/md`（也接受全角 `／MD`、后面带参数），用来确认「这台机器人到底渲染成什么样」：
+
+- **开关关闭**：只回一句提示，不发样例——否则样例里的 `**`、`|` 会原样出现，反而误导。
+  `Markdown 未开启：请在面板打开 QQ Source 的 Markdown 开关（需机器人已开通权限）`
+- **开关打开**：回一条固定样例，原样如下（一级标题、二级标题、加粗/斜体、有序与无序列表、行内代码、表格）：
+
+```markdown
+# Markdown 渲染自检
+
+## 二级标题
+
+这段是**加粗**、*斜体*，行内代码写作 `pnpm typecheck`。
+
+1. 有序列表第一项
+2. 有序列表第二项
+
+- 无序列表项
+
+| 项目 | 期望效果 |
+| --- | --- |
+| 表格 | QQ 不保证渲染，需实测 |
+| 降级 | 无权限时自动改发纯文本 |
+```
+
+- 回复同样走 `ctx.notify({ id: 'qq-cmd:<messageId>', ... })`，网关重放同一条消息时 outbox 按 id 去重，不会答两遍；`/md` 不建 Trigger。
+- 样例走的是普通出站路径（`sendQqReply`），所以它同时验证 Markdown 发送与降级：如果机器人没有权限，用户会看到纯文本样例 + 健康里的降级错误，而不是消息丢失。
+
+**表格是这条命令的重点**：QQ 的 markdown 渲染并不承诺支持表格，同一份 markdown 在手机 QQ 上可能显示为对齐的表格，也可能显示成带 `|` 的纯文本行。是否渲染只能实测，代码不做任何「表格一定好看」的假设。
+
+### 10.5 实现位置
+
+| 位置 | 内容 |
+| --- | --- |
+| `src/sources/qq.ts` | `QqConfigSchema.markdown`（默认 `false`）与面板开关字段（位于 `directMessages`/`groups` 之后、`maxChars` 之前） |
+| `src/sources/qq-live.ts` | `QqCredentials.markdown`、`sdkQqBot()` 的 `markdownSupport` 与 `sendMarkdown` / 纯文本 `sendText`、`sendQqReply()` 的逐块降级与上报、`sameQqConfig()` 的开关比较 |
+| `src/sources/qq-pair.ts` | `parseQqCommand()` 识别 `md`、`QQ_MD_SAMPLE` / `QQ_MD_OFF`、`handleQqControl()` 的分支 |
+| `tests/qq-markdown.spec.ts` | 开关默认与面板字段位置、切开关触发重连、`markdown` 关/开两条出站路径、逐块降级与错误 detail、降级块仍算被动回复、markdown 模式下切块、`/md` 的三条分支（关闭提示、开启样例、非名单拒绝），以及真实 SDK 对假平台的两条报文断言（`msg_type=2` 与降级后 `msg_type=0`） |
+
+### 10.6 验证记录（本次）
+
+```bash
+pnpm vitest run tests/qq-markdown.spec.ts tests/qq.spec.ts tests/qq-live.spec.ts tests/qq-pair.spec.ts tests/qq-command.spec.ts
+# 5 files / 75 tests passed, exit 0
+pnpm typecheck
+# exit 0
+```
+
+`tests/qq-markdown.spec.ts`（14 个用例）：
+
+- 配置：默认 `false`、面板字段位置（`groups` 之后、`maxChars` 之前）、中英文提示都写明权限前提；`sameQqConfig` 在开关变化时判为「需要重连」。
+- 出站：`markdown:false` 只走 `sendText`（即使客户端支持 Markdown）；`markdown:true` 走 `sendMarkdown` 且保留被动 `msg_id`；`sendMarkdown` 抛错时同一块改 `sendText` 并通过，健康 detail 为 `Markdown 被拒，已降级为纯文本：<错误摘要>`；8 块全被拒时 8 块都降级、其中 5 条仍是被动、上报 8 条错误；`maxChars` 切块在 Markdown 模式下不变；纯文本也失败时仍上报主动消息失败并抛出。
+- 命令：`parseQqCommand('/md' | '／MD' | '/md 现在')` 命中、`/markdown` 与裸 `md` 不命中；开关关闭回提示且不发样例、开启回样例（校验标题、加粗/斜体、行内代码、两种列表与 4 行表格）、非名单发送者被统一拒绝。
+- 真实 SDK 对假平台：`markdown:true` 时出站报文为 `msg_type: 2` + `markdown.content` 且没有 `content` 字段；同一客户端上 `sendText` 的报文为 `msg_type: 0` + `content` 且没有 `markdown` 字段——即降级在协议层是真正的纯文本。
+
+### 10.7 未验证项
+
+1. **真实机器人的 Markdown 权限与渲染**（P3）：没有可用 AppID，未在手机 QQ 上实测标题、列表与表格的真实渲染结果；`/md` 命令就是为这一步准备的现场自检。
+2. **无权限时的真实错误报文**：降级路径按「`sendMarkdown` 抛错」建模（本地假 bot 抛错、真实 SDK 只验证了成功路径的报文），未用无 markdown 权限的机器人触发平台侧 400 来核对错误摘要的原文。
+3. **主动消息 + 纯文本降级的报文细节**：适配器在 `markdown` 打开时用 `bot.send({ msgType: 0, content })` 发纯文本，SDK 会为它补 `msg_seq`（被动回复与 SDK 原生纯文本一致；窗口外的主动消息会多带一个 `msg_seq: 1`，原生 `sendText` 的主动报文没有这个字段）。平台是否接受这个多出来的字段未实测；如被拒，改法是保留 `bot.sendText` 并在适配器里单独实现无 `msg_seq` 的纯文本发送。

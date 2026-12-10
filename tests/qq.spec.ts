@@ -30,14 +30,14 @@ const thread = (id: string): Thread => ({
 
 describe('QQ configuration', () => {
   it('fills the documented defaults and rejects an unknown field', () => {
-    expect(CONFIG).toEqual({ appId: '', appSecret: '', directMessages: true, groups: true, maxChars: 1_500, replyWindowMs: 0 })
+    expect(CONFIG).toEqual({ appId: '', appSecret: '', directMessages: true, groups: true, markdown: false, maxChars: 1_500, replyWindowMs: 0 })
     expect(() => QqConfigSchema.parse({ appId: 'app-1', appSecret: 's', unknown: true })).toThrow()
     expect(() => QqConfigSchema.parse({ maxChars: 10 })).toThrow()
     expect(QqConfigSchema.parse({ appSecret: 'secret-value' }).appSecret).toBe('secret-value')
   })
 
   it('declares one panel field per setting and the qq health entry', () => {
-    expect(qqKind.fields.map(field => field.key)).toEqual(['appId', 'appSecret', 'directMessages', 'groups', 'maxChars', 'replyWindowMs'])
+    expect(qqKind.fields.map(field => field.key)).toEqual(['appId', 'appSecret', 'directMessages', 'groups', 'markdown', 'maxChars', 'replyWindowMs'])
     expect(qqKind.health).toEqual(['qq'])
     expect(qqKind.kind).toBe('qq')
     // The secret is never echoed in a label or hint.

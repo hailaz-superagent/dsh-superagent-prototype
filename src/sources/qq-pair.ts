@@ -2,16 +2,17 @@
  * QQ pairing codes and chat commands, handled before an inbound message becomes a Trigger.
  *
  * A person who is not on the QQ allowlist yet asks the management panel for a pairing code, sends it
- * to the bot, and is enrolled in the Policy; `/status`, `/stop` and `/retry` let a person already on
- * the list steer the tickets of the conversation they are writing in. Neither path creates a Trigger,
- * and every answer is queued under the deterministic id `qq-cmd:<messageId>`, so a gateway replay of
- * the same message is answered once.
+ * to the bot, and is enrolled in the Policy; `/status`, `/stop`, `/retry` and `/md` let a person
+ * already on the list steer the tickets of the conversation they are writing in, or check how a
+ * Markdown reply renders. Neither path creates a Trigger, and every answer is queued under the
+ * deterministic id `qq-cmd:<messageId>`, so a gateway replay of the same message is answered once.
  */
 import { randomInt } from 'node:crypto'
 import { liveTicket, type OutboundMessage, type Ticket, type Trigger } from '../core/index.ts'
 import { record } from '../kv.ts'
 import type { SourceContext } from './host.ts'
 import { SOURCE } from './qq-shared.ts'
+import type { QqConfig } from './qq.ts'
 
 /** One pairing code offered by the panel, stored under {@link PAIRING} in the Source KV. */
 export interface QqPairing {
@@ -108,15 +109,15 @@ export function spendPairing(pairing: QqPairing, now: Date = new Date()): QqPair
 }
 
 /** The commands a person on the allowlist can send; any other text is ordinary work. */
-export type QqCommand = 'status' | 'stop' | 'retry'
+export type QqCommand = 'status' | 'stop' | 'retry' | 'md'
 
 /**
- * Reads a command from a message: `/status`, `/stop` or `/retry`, ignoring case, a leading full-width
- * slash `／`, and arguments after the command word. Anything else is no command.
+ * Reads a command from a message: `/status`, `/stop`, `/retry` or `/md`, ignoring case, a leading
+ * full-width slash `／`, and arguments after the command word. Anything else is no command.
  */
 export function parseQqCommand(text: string): QqCommand | undefined {
   const normalized = text.trim().replace(/^／/, '/')
-  const match = /^\/(status|stop|retry)(?:\s|$)/i.exec(normalized)
+  const match = /^\/(status|stop|retry|md)(?:\s|$)/i.exec(normalized)
   return match ? (match[1] ?? '').toLowerCase() as QqCommand : undefined
 }
 
@@ -128,6 +129,31 @@ export const QQ_NOT_ALLOWED = '你不在名单里，请先在面板生成配对�
 export const QQ_NO_TICKETS = '当前没有进行中的工单'
 export const QQ_NO_STOP = '没有可停止的工单'
 export const QQ_NO_RETRY = '没有可重试的工单'
+
+/** Answer to `/md` while the Markdown switch is off: it says how to turn it on instead of sending raw Markdown. */
+export const QQ_MD_OFF = 'Markdown 未开启：请在面板打开 QQ Source 的 Markdown 开关（需机器人已开通权限）'
+
+/**
+ * The `/md` sample: every Markdown construct the platform might render, so one look at the phone
+ * shows what works. The table is the interesting row — QQ does not promise to render tables.
+ */
+export const QQ_MD_SAMPLE = [
+  '# Markdown 渲染自检',
+  '',
+  '## 二级标题',
+  '',
+  '这段是**加粗**、*斜体*，行内代码写作 `pnpm typecheck`。',
+  '',
+  '1. 有序列表第一项',
+  '2. 有序列表第二项',
+  '',
+  '- 无序列表项',
+  '',
+  '| 项目 | 期望效果 |',
+  '| --- | --- |',
+  '| 表格 | QQ 不保证渲染，需实测 |',
+  '| 降级 | 无权限时自动改发纯文本 |',
+].join('\n')
 
 /** How each worker report reads in a chat line; an unknown state is shown as the state itself. */
 const REPORT_TEXT: Record<string, string> = {
@@ -229,6 +255,17 @@ function replyRetry(ctx: SourceContext, trigger: Trigger): void {
   reply(ctx, trigger, QQ_NO_RETRY)
 }
 
+/**
+ * Answers `/md`: with the Markdown switch off it says how to turn it on instead of sending a sample
+ * that would arrive as raw `**` and `|` symbols; with it on the sample goes out through the ordinary
+ * reply path, so the check also exercises the real Markdown send (including the downgrade).
+ */
+function replyMarkdownSample(ctx: SourceContext, trigger: Trigger): void {
+  // Read the settings now: the switch may have changed since the connection was made.
+  const config = ctx.config<QqConfig>(SOURCE)
+  reply(ctx, trigger, config?.markdown === true ? QQ_MD_SAMPLE : QQ_MD_OFF)
+}
+
 /** Adds the sender to the QQ allowlist and marks the code spent, once the enrollment is saved. */
 async function enroll(ctx: SourceContext, trigger: Trigger, pairing: QqPairing): Promise<void> {
   const name = typeof trigger.meta.authorName === 'string' ? trigger.meta.authorName : undefined
@@ -270,6 +307,7 @@ export async function handleQqControl(ctx: SourceContext, trigger: Trigger): Pro
   }
   if (command === 'status') replyStatus(ctx, trigger)
   else if (command === 'stop') replyStop(ctx, trigger)
+  else if (command === 'md') replyMarkdownSample(ctx, trigger)
   else replyRetry(ctx, trigger)
   return true
 }

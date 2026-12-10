@@ -9,7 +9,7 @@
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
-import { QQBot, type ConnectionState, type QQBotInboundMessage } from '@tencent-connect/qqbot-nodejs'
+import { MsgType, QQBot, type ConnectionState, type QQBotInboundMessage } from '@tencent-connect/qqbot-nodejs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-llm'
@@ -138,6 +138,13 @@ export interface QqBot {
   disconnect(): void
   /** Sends one text message; a target with `msgId` is a passive reply, without one a proactive push. */
   sendText(target: QqReplyTarget, text: string): Promise<void>
+  /**
+   * Sends one Markdown message (`msg_type=2`); absent on a client that cannot.
+   *
+   * The platform refuses it unless the bot has the markdown permission, so the sender treats a
+   * rejection as a reason to downgrade the same text to `sendText` instead of losing the reply.
+   */
+  sendMarkdown?(target: QqReplyTarget, content: string): Promise<void>
   /** Uploads and sends one local file, as an image or a file message; absent on a bot that cannot. */
   sendMedia?(target: QqReplyTarget, media: QqOutboundMedia): Promise<void>
 }
@@ -146,6 +153,8 @@ export interface QqBot {
 export interface QqCredentials {
   appId: string
   appSecret: string
+  /** Whether the bot may send Markdown; it is a constructor option of the SDK, so changing it reconnects. */
+  markdown?: boolean
   baseUrl?: string
   tokenBaseUrl?: string
 }
@@ -202,9 +211,13 @@ export function toQqInbound(message: QQBotInboundMessage): QqInbound {
 
 /** Adapts `@tencent-connect/qqbot-nodejs` to the small interface the runner needs. */
 export function sdkQqBot(credentials: QqCredentials): QqBot {
+  const markdown = credentials.markdown === true
   const bot = new QQBot({
     appId: credentials.appId,
     appSecret: credentials.appSecret,
+    // A bot without the platform's markdown permission must not construct with support on: the SDK
+    // would send `msg_type=2` for everything and the platform would refuse it.
+    markdownSupport: markdown,
     ...credentials.baseUrl ? { baseUrl: credentials.baseUrl } : {},
     ...credentials.tokenBaseUrl ? { tokenBaseUrl: credentials.tokenBaseUrl } : {},
     reconnect: { maxAttempts: Number.POSITIVE_INFINITY },
@@ -227,7 +240,16 @@ export function sdkQqBot(credentials: QqCredentials): QqBot {
     connect() { void bot.start().catch((error: unknown) => { onError?.(error) }) },
     disconnect() { bot.stop() },
     async sendText(peer, text) {
+      // The SDK's own `sendText` switches to `msg_type=2` when the bot is markdown-capable, which is
+      // exactly what the downgrade path must not do: an explicit text send keeps the body plain.
+      if (markdown) {
+        await bot.send({ target: target(peer), msgType: MsgType.TEXT, content: text })
+        return
+      }
       await bot.sendText(target(peer), text)
+    },
+    async sendMarkdown(peer, content) {
+      await bot.sendMarkdown(target(peer), content)
     },
     async sendMedia(peer, media) {
       if (media.kind === 'image') {
@@ -578,9 +600,11 @@ async function readQqReplyMedia(link: QqReplyMediaLink): Promise<QqOutboundMedia
  * conversation; a late result, or one after a restart, uses a proactive message
  * instead. Text is split by the configured `maxChars`, and an absolute local
  * Markdown link becomes an image or file message, exactly as in the other IM
- * Sources. A proactive send QQ refuses (the bot has no active-message permission)
- * is reported as Source health and thrown, so the outbox records the failure
- * instead of pretending the person was answered.
+ * Sources. With `markdown` on, each chunk is sent as Markdown and downgraded to
+ * plain text (reporting the refusal) when the platform rejects it. A proactive
+ * send QQ refuses (the bot has no active-message permission) is reported as
+ * Source health and thrown, so the outbox records the failure instead of
+ * pretending the person was answered.
  */
 export async function sendQqReply(message: OutboundMessage): Promise<'sent' | 'gone'> {
   const running = session
@@ -600,12 +624,34 @@ export async function sendQqReply(message: OutboundMessage): Promise<'sent' | 'g
   }
   const chunks = splitQqText(text, running.config.maxChars)
   if (!chunks.length && !media.length) return 'gone'
+  // Markdown needs both the setting and a client able to send it; without either, every chunk is text.
+  const sendMarkdown = running.config.markdown === true ? running.bot.sendMarkdown : undefined
+  const markdownRejected = (error: unknown): string =>
+    `Markdown 被拒，已降级为纯文本：${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`
+  /**
+   * Delivers one chunk, as Markdown when it is enabled.
+   *
+   * A refused Markdown send (the usual cause is a bot without the markdown permission on QQ Open
+   * Platform) is never swallowed: the same chunk goes out as plain text and the refusal is reported
+   * as Source health, so the person is still answered and the panel shows why it looked plain.
+   */
+  const deliver = async (target: QqReplyTarget, chunk: string): Promise<void> => {
+    if (sendMarkdown) {
+      try {
+        await sendMarkdown.call(running.bot, target, chunk)
+        return
+      } catch (error) {
+        running.report({ state: 'error', detail: markdownRejected(error) })
+      }
+    }
+    await running.bot.sendText(target, chunk)
+  }
   // A long reply is several passive replies at most: QQ allows five per message, and the rest go out actively.
   let passiveLeft = msgId && passiveOpen(msgId, running.config.replyWindowMs) ? QQ_PASSIVE_REPLY_LIMIT : 0
   for (const chunk of chunks) {
     if (passiveLeft > 0) {
       try {
-        await running.bot.sendText({ scope, targetId, msgId }, chunk)
+        await deliver({ scope, targetId, msgId }, chunk)
         passiveLeft -= 1
         continue
       } catch {
@@ -614,7 +660,7 @@ export async function sendQqReply(message: OutboundMessage): Promise<'sent' | 'g
       }
     }
     try {
-      await running.bot.sendText({ scope, targetId }, chunk)
+      await deliver({ scope, targetId }, chunk)
     } catch (error) {
       running.report(health('error', 'pollFailures', { count: '1', error: `QQ could not send an active message: ${String(error)}` }))
       throw error
@@ -631,6 +677,8 @@ export async function sendQqReply(message: OutboundMessage): Promise<'sent' | 'g
 /** Whether a running connection still matches the stored settings. */
 export const sameQqConfig = (credentials: QqCredentials, config: QqConfig): boolean =>
   credentials.appId === config.appId && credentials.appSecret === config.appSecret
+  // `markdown` is a constructor option of the SDK, so a changed switch needs a new connection.
+  && (credentials.markdown === true) === config.markdown
 
 /**
  * Starts the SDK connection and feeds its messages into the Source context.
@@ -641,7 +689,7 @@ export const sameQqConfig = (credentials: QqCredentials, config: QqConfig): bool
  */
 export function startQq(ctx: SourceContext, config: QqConfig, signal: AbortSignal,
   create: (credentials: QqCredentials) => QqBot = sdkQqBot): QqRun {
-  const credentials: QqCredentials = { appId: config.appId, appSecret: config.appSecret }
+  const credentials: QqCredentials = { appId: config.appId, appSecret: config.appSecret, markdown: config.markdown }
   if (!credentials.appId || !credentials.appSecret) {
     ctx.report('qq', { state: 'paused', detail: 'The QQ appId or appSecret is not set' })
     return { credentials, stop: async () => {} }

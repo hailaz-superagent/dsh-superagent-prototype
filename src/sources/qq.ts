@@ -25,6 +25,14 @@ export const QqConfigSchema = z.object({
   directMessages: z.boolean().default(true),
   /** Whether group messages that mention the bot are received. */
   groups: z.boolean().default(true),
+  /**
+   * Whether replies go out as Markdown (`msg_type=2`) instead of plain text (`msg_type=0`).
+   *
+   * The bot must have the markdown permission on the QQ Open Platform; without it the platform
+   * refuses the send, so turning this on for a bot that lacks the permission makes replies fail
+   * (they are downgraded to plain text, but the refusal is reported as Source health).
+   */
+  markdown: z.boolean().default(false),
   /** Longest text of one reply; a longer reply is split into several messages. */
   maxChars: z.number().int().min(200).max(2_000).default(1_500),
   /** How long after a message arrives its passive reply stays usable; 0 follows the platform window. */
@@ -144,6 +152,14 @@ export const qqKind: SourceKind<QqConfig> = {
       key: 'groups', type: 'switch',
       label: { zh: '接收群聊', en: 'Receive group messages' },
       hint: { zh: '关闭后不再处理任何群消息，只保留单聊。', en: 'When off, no group message is handled; direct messages stay on.' },
+    },
+    {
+      key: 'markdown', type: 'switch',
+      label: { zh: 'Markdown 出站', en: 'Markdown replies' },
+      hint: {
+        zh: '开启后回复以 Markdown（msg_type=2）发送，标题、加粗、列表、表格才会渲染；机器人需先在 QQ 开放平台开通 markdown 权限，未开通时开启会让发送失败（失败会降级为纯文本并上报错误）。可用 /md 命令自检渲染效果。',
+        en: 'When on, replies are sent as Markdown (msg_type=2), so headings, bold text, lists and tables render; the bot must have the markdown permission on the QQ Open Platform, and turning this on without it makes sends fail (a refused send is downgraded to plain text and reported as an error). Send /md to check what renders.',
+      },
     },
     {
       key: 'maxChars', type: 'number', advanced: true, min: 200, max: 2_000,
