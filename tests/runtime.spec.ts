@@ -390,7 +390,7 @@ it('archives an ended ticket\'s Executor Session and unarchives it when a person
   // The report ends the Ticket during the worker's turn; its Session is archived when that turn ends.
   const agent = agents.get(sessionId)!
   agent.status = 'idle'
-  runtime.ctx.emit('agent/status', { agent, status: 'idle' } as never)
+  ;(runtime as unknown as { ctx: { emit: (name: string, payload: never) => void } }).ctx.emit('agent/status', { agent, status: 'idle' } as never)
   await vi.waitFor(() => expect(archivedSessions).toContain(sessionId))
   expect(archiveSession).toHaveBeenCalledWith(sessionId, { stopActivity: true })
   // A person's message on the Ticket's Thread resumes it; the Executor unarchives the Session before continuing it.
