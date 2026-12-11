@@ -4,7 +4,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
 import { UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
   from '../../core/index.ts'
-import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
+import { IM_CHAR_MAX, IM_TEXT_MAX, IM_WORDS, NOTE_WORDS, checkImText, wordCount } from '../../infra/text.ts'
 import { AssessmentSchema, EvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
 import { ticketCard } from '../cards.ts'
 import { PromptConfigSchema, savePrompts, type Prompts } from '../prompts.ts'
@@ -12,7 +12,7 @@ import { readResource, type MainResourceHost, type ResourceHost } from '../resou
 import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
-import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
+import { AcknowledgementSchema, checkAcknowledgement, readTool, tool, type Tool } from './tool.ts'
 
 const RoutingNoteSchema = z.string().trim()
   .refine(text => wordCount(text) <= NOTE_WORDS, `Routing note must not exceed ${NOTE_WORDS} words (Chinese uses word segmentation). Shorten it; do not split it across deliveries.`)
@@ -40,6 +40,27 @@ function routed(host: MainToolsHost, result: { decision?: DecisionKind; reason: 
     ...(ticket ? { ticket: ticketCard(ticket) } : {}) }
 }
 const fromDecision = (decision: Decision) => ({ decision: decision.kind, reason: reasonText(decision.reason), ticketId: decision.ticketId })
+/** The Source of the channel a trigger's message was written on, whose IM limit applies to text posted back there; undefined when it has none. */
+function sourceOfTrigger(host: MainToolsHost, triggerId: string | undefined): string | undefined {
+  return triggerId === undefined ? undefined : host.store.triggers.get(triggerId)?.channel?.source
+}
+/**
+ * The Source of the channel a reply goes to, whose IM limit its text must meet; an unknown channel counts as none, which
+ * is held to the words limit. It follows the Engine: an answer goes where the question was asked, attention where it was
+ * raised, and a result to the conversation the ticket started in.
+ */
+function sourceOfReply(host: MainToolsHost, args: { purpose: string; trigger_id?: string | undefined; ticket_id?: string | undefined }): string | undefined {
+  const ticket = args.ticket_id ? host.store.tickets.get(args.ticket_id) : undefined
+  const ticketSource = ticket?.channels[0]?.source
+  if (args.purpose === 'answer') return sourceOfTrigger(host, args.trigger_id) ?? ticketSource
+  const asker = args.purpose === 'attention' ? ticket?.attention?.triggerId : undefined
+  return (asker ? sourceOfTrigger(host, asker) : undefined) ?? ticketSource
+}
+/** Why an acceptance's acknowledgement is refused by the channel that will post it, if it is. */
+function acknowledgementProblem(text: string, source: string | undefined): string | undefined {
+  try { checkAcknowledgement(text, source) } catch (error) { return `acknowledgement: ${error instanceof Error ? error.message : String(error)}` }
+  return undefined
+}
 /**
  * One routing decision of `orchestrator_route`. The schema holds only its shape: each kind's fields are checked as its item
  * runs (`FIELDS`), so an item that lacks one, or whose value breaks a limit, is refused alone.
@@ -50,7 +71,7 @@ const RouteItemSchema = z.object({
   ticket_id: z.string().nullish().describe('attach and stop: the ticket.'),
   title: z.string().nullish().describe('accept: a short label of at most 200 characters describing the original request; no added requirements or implementation advice.'),
   worktree_name: z.string().nullish().describe(`accept: ${WorktreeNameSchema.description ?? ''}`),
-  acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
+  acknowledgement: z.string().nullish().describe(`accept: one brief sentence (IM limit: ${IM_WORDS} words, or ${IM_CHAR_MAX} characters on QQ) naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
   note: z.string().nullish().describe(`accept and attach: ${RoutingNoteSchema.description ?? ''}`),
   reason: z.string().nullish().describe('ignore and stop: why, at most 500 characters; an ignore needs it.'),
 }).strict()
@@ -93,6 +114,9 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
   if (earlier && item.kind === 'ignore') return { refused: `Decided in this call with ${earlier}, whose Decision took its batch` }
   switch (item.kind) {
     case 'accept': {
+      // The acknowledgement is posted to its trigger's channel, whose limit the schema cannot know.
+      const refusal = acknowledgementProblem(item.acknowledgement!, sourceOfTrigger(host, item.trigger_id))
+      if (refusal) return { refused: refusal }
       const before = host.store.triggers.disposition(item.trigger_id)?.decisionId
       const decision = host.engine.decide(item.trigger_id, { kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
         acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note })
@@ -178,9 +202,10 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       description: 'Tell a ticket\'s worker a fact from other work, such as what another ticket found; it grants no authority.',
       schema: z.object({
         ticket_id: z.string(),
-        text: z.string().trim().min(1).refine(text => wordCount(text) <= IM_WORDS, `At most ${IM_WORDS} words`),
+        text: z.string().trim().min(1).refine(text => text.length <= IM_TEXT_MAX, `At most ${IM_TEXT_MAX} characters`),
       }).strict(),
       execute: async args => {
+        checkImText(args.text, host.store.tickets.get(args.ticket_id)?.channels[0]?.source)
         host.engine.note(args.ticket_id, args.text)
         return routed(host, { reason: 'Noted for the worker', ticketId: args.ticket_id })
       },
@@ -222,15 +247,16 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
     }),
     tool({
       name: 'orchestrator_reply',
-      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message. IM limit: ${IM_WORDS} words.`,
+      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message. IM limit: ${IM_WORDS} words, or ${IM_CHAR_MAX} characters on QQ.`,
       schema: z.object({
         trigger_id: z.string().optional().describe('The original human question, for an answer only.'),
         ticket_id: z.string().optional(),
         purpose: z.enum(['answer', 'result', 'attention']),
         human_action: z.string().trim().min(1).optional().describe('Required for attention: the ticket\'s current attention question.'),
-        text: z.string().min(1).max(20000),
+        text: z.string().min(1).max(IM_TEXT_MAX),
       }).strict(),
       execute: async args => {
+        checkImText(args.text, sourceOfReply(host, args))
         const reply = host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
           ...(args.ticket_id ? { ticketId: args.ticket_id } : {}), ...(args.human_action ? { question: args.human_action } : {}) })
         await host.sendReplies()

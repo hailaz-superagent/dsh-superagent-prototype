@@ -58,6 +58,27 @@ export interface SourceContext {
     bindThread(id: string, thread: ThreadRef, own: boolean): void
     /** Reports that a followed Thread closed at `at`; each open ticket following it ends once no `own` Thread remains open and no resumed work is still running. */
     threadClosed(thread: ThreadRef, outcome: 'merged' | 'closed', at: string): void
+    /**
+     * Stops an open ticket with a person's reason, exactly as the panel's stop action does: a Source offers this so a
+     * person can end work from the conversation that started it. Throws for a ticket that does not exist.
+     */
+    stop(id: string, reason?: string): void
+    /** Retries an ended ticket, exactly as the panel's retry action does. Throws for a ticket that does not exist. */
+    retry(id: string): void
+  }
+  /**
+   * Who a Source kind accepts work from, kept in the Policy block. A Source reads the list to explain a refusal and
+   * writes one entry to enroll a person who proved they own the address, such as by sending a pairing code.
+   */
+  policy: {
+    /** Entries allowed to originate work for `kind`, in Policy order. */
+    allowed(kind: string): { id: string; name?: string }[]
+    /**
+     * Adds `entry` to the Policy of `kind`, or updates the name of the entry that has the same id, and saves the
+     * Policy block the way a roster sync does. Concurrent enrollments are serialized; a failed save leaves the Policy
+     * as it was and throws.
+     */
+    enroll(kind: string, entry: { id: string; name?: string }): Promise<void>
   }
   triggers: { get(id: string): Trigger | undefined; /** The newest Trigger on a Thread. */ latest(thread: string): Trigger | undefined }
   notify(message: OutboundMessage): void

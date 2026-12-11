@@ -2,6 +2,8 @@
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { PromptConfig, Prompts } from './prompts.ts'
 import type { PromptsView, StateView, TicketPageView } from './http.ts'
+import type { QqBindStatus, QqBindView } from './qq-bind.ts'
+import type { QqPairIssued, QqPairStatus } from './qq-pair.ts'
 import type { HistoryView } from './settings-history.ts'
 import type { OverviewView } from './views/overview.ts'
 import type { SettingsView } from './views/settings.ts'
@@ -24,6 +26,12 @@ export interface Api {
   'GET sources': { response: SourceStatusView[] }
   'GET settings': { response: SettingsView }
   'POST sources/:id/labels': { response: { added: string[] } }
+  'POST sources/:id/bind': { response: QqBindStatus }
+  'GET sources/:id/bind': { response: QqBindView }
+  'DELETE sources/:id/bind': { response: { cancelled: true } }
+  'POST sources/:id/pair': { response: QqPairIssued }
+  'GET sources/:id/pair': { response: QqPairStatus }
+  'DELETE sources/:id/pair': { response: { cancelled: true } }
   'GET threads': { query?: Paged & { filter?: ThreadFilter }; response: ThreadListView }
   'GET threads/:key': { query?: { limit?: number; before?: string; around?: string }; response: ThreadDetailView }
   'POST threads/:key/unsubscribe': { response: { removed: boolean; thread: string; context_delivery: Delivery } }

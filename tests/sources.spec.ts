@@ -41,7 +41,7 @@ function host(overrides: Partial<SourceContextDeps> = {}) {
   const receive = vi.fn(async (trigger: Trigger) => { const result = engine.receive(trigger); engine.evaluateDue(); return result })
   // Record outbound messages in the store without sending them.
   const parts: SourceContextDeps = { store, engine, outbox: { send: message => { store.receipts.add(message) } }, commands, sources, deployment,
-    ready: Promise.resolve(), configured: () => true, receive, ...overrides }
+    settings: policyPort(store), ready: Promise.resolve(), configured: () => true, receive, ...overrides }
   // The Sources' functions take the context; plugin entries and kind callbacks take the host, which builds each kind's context.
   const value = { ...parts, context: (kind: { kind: string; health: readonly string[] }) => sourceContextOf(parts, kind) }
   const context = sourceContextOf(parts, { kind: 'feishu', health: ['github', 'feishu', 'history'] })
@@ -1144,8 +1144,8 @@ describe('feishu event consumer', () => {
     const deployment = testDeployment({ feishu: { ...testDeployment().feishu!, cli: path } })
     const health = board.all
     const commands = new Commands(() => deployment, {}, controller.signal)
-    const deps: SourceContextDeps = { store, engine, outbox: { send: () => {} }, commands, sources, deployment, ready: Promise.resolve(), configured: () => true,
-      receive: (trigger: Trigger) => engine.receive(trigger) }
+    const deps: SourceContextDeps = { store, engine, outbox: { send: () => {} }, commands, sources, deployment, settings: policyPort(store),
+      ready: Promise.resolve(), configured: () => true, receive: (trigger: Trigger) => engine.receive(trigger) }
     const turnOff = () => store.saveSettings(SettingsSchema.parse({ sources: { feishu: { enabled: false, config: { chats: [] } } } }))
     return { ctx: sourceContextOf(deps, feishuKind), health, store, turnOff }
   }
@@ -1533,3 +1533,15 @@ describe('observing the GitHub repository', () => {
     h.store.close()
   })
 })
+
+/** The Policy read/write port a Source sees, backed by the in-memory Store so an enrollment persists for later reads. */
+function policyPort(store: { settings(): unknown; saveSettings(value: unknown): void }): SourceContextDeps['settings'] {
+  const read = (name: string) => (store.settings() as Record<string, unknown>)[name]
+  return {
+    block: (name: string) => ({ block: name, revision: 0, value: read(name) }),
+    save: async (name: string, value: unknown) => {
+      store.saveSettings({ ...(store.settings() as Record<string, unknown>), [name]: value })
+      return { revision: 1, policy_changed: false, restarting: false, context_delivery: 'pending' as const }
+    },
+  } as unknown as SourceContextDeps['settings']
+}
